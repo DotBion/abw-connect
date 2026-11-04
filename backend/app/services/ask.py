@@ -1,0 +1,418 @@
+"""Ask workflow: retrieval -> support -> resolver -> generate -> verify -> answer.
+
+History is never evidence. Alumni experience never overrides official guidance.
+"""
+from __future__ import annotations
+
+import time
+from typing import Any
+
+from ..config import MIN_SCORE, OFF_TOPIC_SCORE, DEFAULT_EVENT_YEAR
+from . import smalltalk
+from .generator import ExtractiveGenerator, get_generator, unit_texts
+from .resolver import facts, resolve
+from .retrieval import Retriever, get_retriever
+from .store import Store, get_store
+from .textnorm import tokenize, topic_of
+from .index import EXPAND, STOP as INDEX_STOP
+
+_STOP = {
+    "the", "a", "an", "is", "are", "was", "be", "to", "of", "in", "on", "at", "for", "and",
+    "or", "my", "me", "i", "we", "you", "do", "does", "what", "when", "where", "who", "how",
+    "which", "why", "with", "from", "this", "that", "it", "can", "need",
+}
+_DOMAIN_STOP = {
+    "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
+    "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
+}
+from .verify import verify, verify_summary
+
+OUTCOME_LABEL = {
+    "compatible": "Compatible",
+    "explicit_exception": "Explicit exception",
+    "superseded": "Superseded",
+    "unresolved_contradiction": "Unresolved contradiction",
+    "official_over_alumni": "Compatible",
+}
+
+
+def _lexical_support(question: str, hits) -> bool:
+    """Require distinctive query tokens to appear in the top passages.
+
+    Raw BM25 scores are not comparable across queries, so a numeric floor alone
+    would treat off-topic questions as supported.
+    """
+    qtoks = [t for t in tokenize(question) if t not in _STOP and t not in INDEX_STOP]
+    if not qtoks or not hits:
+        return False
+
+    def _text(h) -> str:
+        if isinstance(h, dict):
+            return h.get("text") or ""
+        return getattr(h, "text", "") or ""
+
+    blob = " ".join(_text(h) for h in hits[:8])
+    found = set(tokenize(blob))
+
+    def present(tok: str) -> bool:
+        if tok in found:
+            return True
+        return any(e in found for e in EXPAND.get(tok, []))
+
+    distinctive = [t for t in qtoks if t not in _DOMAIN_STOP]
+    if distinctive:
+        hit = sum(1 for t in distinctive if present(t))
+        return hit / len(distinctive) >= 0.34
+    return sum(1 for t in qtoks if present(t)) / len(qtoks) >= 0.5
+
+
+def _cite(c: dict, span=None, quote=None) -> dict:
+    return dict(
+        doc_id=c.get("doc_id"),
+        title=c.get("title"),
+        section=c.get("section"),
+        source_url=c.get("source_url"),
+        event_year=c.get("event_year"),
+        source_type=c.get("source_type"),
+        retrieval_date=c.get("retrieval_date"),
+        evidence_span=list(span) if span else None,
+        alumni_experience=c.get("source_type") == "alumni_experience",
+    )
+
+
+def select_chunks(question: str, hits: list[dict]) -> tuple[str | None, list[dict]]:
+    """Pick answer passages from the top hits, preferring official docs, and always
+    keeping other-document passages so the resolver can see disagreements."""
+    if not hits:
+        return None, []
+    qt = topic_of(question) or hits[0].get("topic")
+
+    def sort_key(h):
+        official = 1.0 if h.get("source_type") == "official" else 0.85
+        return (h.get("score") or 0) * official
+
+    ranked = sorted(hits, key=sort_key, reverse=True)
+    chosen: list[dict] = []
+    seen_ids: set[str] = set()
+    seen_docs: set[str] = set()
+    for h in ranked:
+        if h["id"] in seen_ids:
+            continue
+        if h["doc_id"] in seen_docs and h.get("source_type") != "official":
+            continue
+        chosen.append(h)
+        seen_ids.add(h["id"])
+        seen_docs.add(h["doc_id"])
+        if len(chosen) >= 6:
+            break
+    if not chosen:
+        chosen = [ranked[0]]
+    # Official first-passages are primary for extractive quoting.
+    official = [c for c in chosen if c.get("source_type") == "official"]
+    primary_ids = {c["id"] for c in (official[:3] or chosen[:2])}
+    for h in chosen:
+        h["primary"] = h["id"] in primary_ids
+    return qt, chosen
+
+
+def _answerable(retriever: Retriever, event_year: int, include_alumni: bool):
+    def ok(q: str) -> bool:
+        hits = retriever.retrieve(q, event_year=event_year, include_alumni=include_alumni, k=8)
+        if not hits:
+            return False
+        return (hits[0].score or 0) >= MIN_SCORE
+    return ok
+
+
+def _topics(question, topic_hint=None, hits=()):
+    out = [topic_of(question), topic_hint] + [getattr(h, "topic", None) or (h.get("topic") if isinstance(h, dict) else None) for h in list(hits)[:3]]
+    return [t for i, t in enumerate(out) if t and t not in out[:i]]
+
+
+def _friendly_refusal(out, reason, question, retriever, event_year, include_alumni, topic_hint=None, hits=()):
+    msg, sugg = smalltalk.refusal_reply(
+        reason,
+        _topics(question, topic_hint, hits),
+        _answerable(retriever, event_year, include_alumni),
+        question=question,
+    )
+    out.update(refusal_reason=reason, message=msg, suggestions=sugg)
+    return out
+
+
+def _log_unanswered(store: Store, question: str, reason: str, event_year: int, conversation_id=None):
+    try:
+        store.add_unanswered(
+            dict(
+                question=question,
+                reason=reason,
+                event_year=event_year,
+                conversation_id=conversation_id,
+                source="system_refusal",
+            )
+        )
+    except Exception:
+        pass
+
+
+def ask(
+    question: str,
+    profile: dict | None = None,
+    mode: str | None = None,
+    *,
+    retriever: Retriever | None = None,
+    store: Store | None = None,
+    generator=None,
+    history=None,
+    llm_budget_s=None,
+    topic_hint=None,
+    conversation_id=None,
+) -> dict[str, Any]:
+    t0 = time.time()
+    profile = dict(profile or {})
+    profile.setdefault("event_year", DEFAULT_EVENT_YEAR)
+    profile.setdefault("include_alumni", True)
+    profile.setdefault("role", "grantee")
+    event_year = int(profile["event_year"])
+    include_alumni = bool(profile.get("include_alumni", True))
+    retriever = retriever or get_retriever()
+    store = store or get_store()
+
+    base = dict(
+        question=question,
+        profile=profile,
+        claims=[],
+        dropped=[],
+        notes=[],
+        summary=None,
+        kind="answer",
+        retrieval=retriever.name,
+    )
+    kind = smalltalk.classify(question)
+    if kind == "greeting":
+        msg, sugg = smalltalk.reply("greeting")
+        return dict(
+            base,
+            kind="greeting",
+            refused=False,
+            refusal=None,
+            outcome=None,
+            generator=None,
+            message=msg,
+            suggestions=sugg,
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+    if kind == "task_request":
+        msg, sugg = smalltalk.task_reply(
+            question,
+            _topics(question, topic_hint),
+            _answerable(retriever, event_year, include_alumni),
+        )
+        return dict(
+            base,
+            kind="task_request",
+            refused=True,
+            refusal_reason="task_request",
+            refusal="Task request: the assistant answers questions, it does not send email or fill forms.",
+            outcome=None,
+            generator=None,
+            message=msg,
+            suggestions=sugg,
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+
+    hits_p = retriever.retrieve(question, event_year=event_year, include_alumni=include_alumni, k=16)
+    hits = [p.as_dict() for p in hits_p]
+    best = hits_p[0].score if hits_p else 0.0
+    supported = bool(hits_p) and best >= MIN_SCORE and _lexical_support(question, hits_p)
+
+    if kind == "maybe_off_topic" and (not supported or best < OFF_TOPIC_SCORE):
+        msg, sugg = smalltalk.reply("off_topic")
+        return dict(
+            base,
+            kind="off_topic",
+            refused=False,
+            refusal=None,
+            outcome=None,
+            generator=None,
+            message=msg,
+            suggestions=sugg,
+            latency_ms=int((time.time() - t0) * 1000),
+        )
+    if not supported:
+        out = dict(
+            base,
+            refused=True,
+            outcome=None,
+            generator=None,
+            refusal="I couldn't find this in the documents that apply to you.",
+        )
+        _friendly_refusal(out, "no_support", question, retriever, event_year, include_alumni, topic_hint, hits_p)
+        _log_unanswered(store, question, "no_support", event_year, conversation_id)
+        out["latency_ms"] = int((time.time() - t0) * 1000)
+        return out
+
+    topic, chunks = select_chunks(question, [dict(h) for h in hits])
+    res = resolve(chunks, topic)
+    active = [c for c in chunks if c["id"] not in res["suppressed"]]
+    # Official text that was suppressed only because of alumni never stays suppressed that way
+    # (resolve already drops alumni). Keep official active always unless superseded.
+
+    gen = generator or get_generator(mode)
+    if llm_budget_s is not None and hasattr(gen, "budget_s"):
+        gen.budget_s = llm_budget_s
+    gen_error = None
+    try:
+        raw = gen.claims(question, profile, active, history=history) if history else gen.claims(question, profile, active)
+    except Exception as e:
+        gen_error = f"{type(e).__name__}: {str(e)[:300]}"
+        gen = ExtractiveGenerator()
+        raw = gen.claims(question, profile, active)
+
+    if res["outcome"] == "unresolved_contradiction":
+        cited = {cl["source"].split(".")[0] for cl in raw if cl.get("source")}
+        conflict_ids = {
+            x
+            for p in res["pairs"]
+            if p["outcome"] == "unresolved_contradiction"
+            for x in (p["a"], p["b"])
+        }
+        for pi, c in enumerate(active):
+            if c["id"] in conflict_ids and f"P{pi + 1}" not in cited:
+                for ui, t in unit_texts(c):
+                    if facts(t):
+                        raw.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="resolver"))
+
+    pages: dict[str, str] = {}
+    claims, dropped = [], []
+    for cl in raw:
+        try:
+            pi = int(cl["source"].split(".")[0].lstrip("P")) - 1
+            c = active[pi]
+        except Exception:
+            dropped.append(dict(cl, reason="unknown source passage"))
+            continue
+        key = c["doc_id"]
+        if key not in pages:
+            pages[key] = retriever.document_text(c["doc_id"]) or c.get("text") or ""
+        ok, why, span = verify(cl["text"], cl["quote"], pages[key])
+        if ok:
+            citation = _cite(c, span)
+            claims.append(
+                dict(
+                    text=cl["text"],
+                    quote=cl["quote"],
+                    citation=citation,
+                    citations=[citation],
+                    role="answer",
+                    alumni_experience=c.get("source_type") == "alumni_experience",
+                )
+            )
+        else:
+            dropped.append(dict(cl, reason=why))
+
+    summary = getattr(gen, "summary", None) if gen_error is None else None
+    if summary:
+        ok, why = verify_summary(summary, [cl["quote"] for cl in claims])
+        if not ok:
+            dropped.append(dict(text=summary, source="answer", quote="", reason=why))
+            summary = None
+
+    notes = []
+    by_id = {c["id"]: c for c in chunks}
+    for p in res["pairs"]:
+        if p["outcome"] == "unresolved_contradiction":
+            a, b = by_id[p["a"]], by_id[p["b"]]
+            notes.append(
+                dict(
+                    kind="unresolved_contradiction",
+                    text=(
+                        "These two official sources disagree and neither states that it overrides the other: "
+                        f"'{a['title']}' ({a.get('section')}) and '{b['title']}' ({b.get('section')}). "
+                        "Both cited values are shown; please confirm with AWS event support "
+                        "(awsreinvent-support@amazon.com) before relying on a deadline."
+                    ),
+                    citations=[_cite(a), _cite(b)],
+                )
+            )
+        elif p["outcome"] in ("explicit_exception", "superseded"):
+            w, l = by_id[p["winner"]], by_id[p["loser"]]
+            notes.append(
+                dict(
+                    kind=p["outcome"],
+                    text=f"'{w['title']}' governs here over '{l['title']}'.",
+                    citations=[_cite(w)],
+                )
+            )
+        elif p["outcome"] == "official_over_alumni":
+            w, l = by_id[p["winner"]], by_id[p["loser"]]
+            notes.append(
+                dict(
+                    kind="official_over_alumni",
+                    text=(
+                        f"Official guidance from '{w['title']}' is shown. "
+                        f"'{l['title']}' is personal alumni experience and does not override official guidance."
+                    ),
+                    citations=[_cite(w), _cite(l)],
+                )
+            )
+
+    # One callout per conflict pair-set is enough for the UI.
+    uniq_notes, seen_notes = [], set()
+    for n in notes:
+        key = (n["kind"], tuple(sorted((c.get("doc_id") or "") for c in n.get("citations") or [])))
+        if key in seen_notes:
+            continue
+        seen_notes.add(key)
+        uniq_notes.append(n)
+    notes = uniq_notes
+
+    if any(c.get("source_type") == "alumni_experience" for c in active):
+        if not any(n["kind"] == "alumni_experience" for n in notes):
+            notes.append(
+                dict(
+                    kind="alumni_experience",
+                    text="Some cited passages are personal alumni experience, not official AWS guidance. They are labeled in the citations.",
+                    citations=[
+                        _cite(c)
+                        for c in active
+                        if c.get("source_type") == "alumni_experience"
+                    ],
+                )
+            )
+
+    refused = not claims
+    out = dict(
+        base,
+        claims=claims,
+        dropped=dropped,
+        notes=notes,
+        refused=refused,
+        refusal="No claim survived verification, so I won't answer." if refused else None,
+        outcome=OUTCOME_LABEL.get(res["outcome"], res["outcome"]),
+        outcome_key=res["outcome"],
+        topic=topic,
+        generator=gen.name,
+        generator_error=gen_error,
+        summary=summary,
+        llm_attempts=getattr(gen, "attempts", None),
+        passages=[
+            dict(
+                id=c["id"],
+                title=c["title"],
+                section=c["section"],
+                source_type=c.get("source_type"),
+                event_year=c.get("event_year"),
+                suppressed=c["id"] in res["suppressed"],
+                score=round(float(c.get("score") or 0), 4),
+                primary=bool(c.get("primary")),
+            )
+            for c in chunks
+        ],
+        latency_ms=int((time.time() - t0) * 1000),
+    )
+    if refused:
+        _friendly_refusal(out, "no_verified_claim", question, retriever, event_year, include_alumni, topic_hint, chunks)
+        _log_unanswered(store, question, "no_verified_claim", event_year, conversation_id)
+        out["latency_ms"] = int((time.time() - t0) * 1000)
+    return out

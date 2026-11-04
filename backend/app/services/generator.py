@@ -1,0 +1,208 @@
+"""Pinned, swappable generator interface.
+
+Generators turn passages into *claims*: {text, source (passage/unit id), quote}. They never produce
+uncited prose. Every claim is then checked by verify.py; the generator is not trusted.
+"""
+from __future__ import annotations
+
+import json
+import re
+import time
+
+from ..config import GENERATOR_MODE, LLM_TIMEOUT_S, use_aws
+from .llm import LLMClient, LLMError, get_llm
+from .textnorm import tokenize
+from .index import EXPAND, STOP as INDEX_STOP
+
+SYSTEM = """You answer questions from AWS All Builders Welcome (ABW) grant recipients and alumni advisors.
+Use ONLY the numbered passages given. Output valid JSON only (no code fences, no commentary):
+{"answer": "...", "claims":[{"text": "...", "source": "P1.U3", "quote": "..."}]}
+"answer" is a direct answer to the question in one or two short sentences. It may only contain facts
+stated in your claims: no number, date, or time period that is not in a claim's quote.
+Use "answer": "" only with no claims. Write at most 10 claims, most important first.
+Rules:
+1. Each claim is one plain-English sentence addressed to the reader ("You may ...", "The grant covers ...").
+2. "quote" is copied EXACTLY, character for character, from the unit named in "source" (a contiguous substring).
+3. Every number and every time period in "text" (day, week, month, year, hour) must appear in its quote.
+   Never convert periods: a day is not a week; keep the wording of deadlines.
+4. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
+   passages. If you cite them, the claim text must say it is personal experience.
+5. If official passages disagree, write a claim for EACH cited value; do not pick a winner.
+6. Never use outside knowledge. Only if NO passage states a rule relevant to the question, return {"answer": "", "claims": []}.
+"""
+
+NUDGE = (
+    "Your previous reply was not valid JSON. Reply again with valid JSON only - no code fences - "
+    'exactly {"answer": "...", "claims": [...]}, at most 8 claims.'
+)
+
+
+class LLMOutputError(ValueError):
+    pass
+
+
+def parse_llm_json(raw: str, truncated: bool = False):
+    txt = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw or "", flags=re.S)
+    i = txt.find("{")
+    if i < 0:
+        raise LLMOutputError("no JSON object in reply")
+    body = txt[i:]
+    j = body.rfind("}")
+    how = "json"
+    try:
+        data = json.loads(body[: j + 1]) if j >= 0 else None
+        if not isinstance(data, dict):
+            raise ValueError
+    except ValueError as e:
+        err = e
+        try:
+            import json_repair
+
+            data = json_repair.loads(body)
+        except Exception:
+            raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})") from err
+        how = "repaired"
+        if not isinstance(data, dict) or not isinstance(data.get("claims"), list):
+            raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})")
+        cut = truncated or not body.rstrip().endswith("}")
+        if cut and data["claims"]:
+            data["claims"] = data["claims"][:-1]
+    if not isinstance(data.get("claims"), list):
+        raise LLMOutputError("reply has no claims list")
+    return data, how
+
+
+def unit_texts(chunk: dict) -> list[tuple[int, str]]:
+    units = chunk.get("units") or []
+    text = chunk.get("text") or ""
+    out = []
+    if not units:
+        units = [(0, len(text))]
+    for i, span in enumerate(units):
+        s, e = span[0], span[1]
+        t = text[s:e].strip()
+        if not t or t.startswith("#"):
+            continue
+        if t.endswith(":") and len(t) < 60:
+            continue
+        out.append((i, t))
+    return out
+
+
+def _overlap(question: str, text: str) -> int:
+    q = {t for t in tokenize(question) if t not in INDEX_STOP}
+    for t in list(q):
+        q.update(EXPAND.get(t, []))
+    if not q:
+        return 0
+    return len(q & {t for t in tokenize(text) if t not in INDEX_STOP})
+
+
+class Generator:
+    name = "base"
+
+    def claims(self, question, profile, chunks, history=None):
+        raise NotImplementedError
+
+
+class ExtractiveGenerator(Generator):
+    """No-LLM mode: every claim is a verbatim paragraph/bullet from the selected passages."""
+
+    name = "extractive"
+
+    def claims(self, question, profile, chunks, history=None):  # history is ignored
+        out = []
+        for pi, c in enumerate(chunks):
+            units = unit_texts(c)
+            ranked = sorted(units, key=lambda ut: -_overlap(question, ut[1]))
+            with_overlap = [u for u in ranked if _overlap(question, u[1]) > 0]
+            cap = 16 if c.get("primary", False) else 8
+            units = (with_overlap or ranked)[:cap]
+            for ui, t in units[:24]:
+                text = re.sub(r"^[•\-]\s*", "", t)
+                if c.get("source_type") == "alumni_experience":
+                    claim = f"Personal experience from an alumni advisor: {text}"
+                else:
+                    claim = text
+                out.append(dict(text=claim, source=f"P{pi + 1}.U{ui}", quote=t))
+        return out
+
+
+def _history_block(history):
+    """Follow-ups: earlier turns as context for what the user means. Not evidence: never quoted or cited."""
+    lines = "\n".join(f"- Q: {h['standalone']}\n  A: {h['answer']}" for h in history)
+    return (
+        "Earlier in this conversation (context only - NOT a source; never quote or cite it, use only the passages):\n"
+        f"{lines}\n"
+    )
+
+
+class BedrockGenerator(Generator):
+    def __init__(self, client: LLMClient | None = None):
+        self.client = client or get_llm()
+        self.name = f"llm:{getattr(self.client, 'name', 'bedrock')}"
+        self.budget_s = LLM_TIMEOUT_S
+        self.summary = None
+        self.attempts = []
+
+    def claims(self, question, profile, chunks, history=None):
+        blocks = []
+        for pi, c in enumerate(chunks):
+            head = (
+                f"[P{pi + 1}] {c.get('title')} - {c.get('section') or ''} "
+                f"(source_type={c.get('source_type')}, event_year={c.get('event_year')})"
+            )
+            units = "\n".join(f"  [P{pi + 1}.U{ui}] {t}" for ui, t in unit_texts(c))
+            blocks.append(head + "\n" + units)
+        who = (
+            f"Caller: {profile.get('role', 'grantee')} asking about event year {profile.get('event_year')}.\n"
+        )
+        user = (
+            who
+            + (_history_block(history) if history else "")
+            + f"Question: {question}\n\nPassages:\n"
+            + "\n\n".join(blocks)
+        )
+        msgs_system, user_text = SYSTEM, user
+        deadline = time.time() + self.budget_s
+        self.summary, self.attempts = None, []
+        last_err = None
+        raw = ""
+        for attempt in (1, 2):
+            left = deadline - time.time()
+            if attempt == 2 and left < 3:
+                break
+            try:
+                raw = self.client.complete(msgs_system, user_text, timeout_s=max(left, 0.5))
+            except Exception as e:
+                last_err = e
+                self.attempts.append(dict(attempt=attempt, ok=False, error=str(e)))
+                raise LLMError(f"{type(e).__name__}: {e}") from e
+            try:
+                data, how = parse_llm_json(raw)
+            except LLMOutputError as e:
+                last_err = e
+                self.attempts.append(dict(attempt=attempt, ok=False, error=str(e)))
+                user_text = user + "\n\n" + NUDGE
+                continue
+            self.attempts.append(dict(attempt=attempt, ok=True, parsed=how))
+            self.summary = str(data.get("answer") or "").strip() or None
+            return [
+                dict(
+                    text=str(c.get("text", "")),
+                    source=str(c.get("source", "")),
+                    quote=str(c.get("quote", "")),
+                )
+                for c in data["claims"]
+                if isinstance(c, dict)
+            ]
+        raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
+
+
+def get_generator(mode: str | None = None, llm: LLMClient | None = None) -> Generator:
+    mode = (mode or GENERATOR_MODE).lower()
+    if mode == "auto":
+        mode = "llm" if (llm or use_aws()) else "extractive"
+    if mode == "llm":
+        return BedrockGenerator(client=llm or get_llm())
+    return ExtractiveGenerator()
