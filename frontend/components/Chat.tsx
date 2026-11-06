@@ -2,6 +2,13 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { health, sendChat, type ChatResponse } from "@/services/api";
+import {
+  DEFAULT_GENERATOR_MODE,
+  chatRequestMode,
+  loadGeneratorMode,
+  saveGeneratorMode,
+  type GeneratorMode,
+} from "@/lib/generatorMode";
 import { formatHealthStatus } from "@/lib/presentAnswer";
 import MessageBubble from "./MessageBubble";
 
@@ -21,7 +28,7 @@ export default function Chat() {
   const [input, setInput] = useState("");
   const [cid, setCid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<"extractive" | "llm" | "auto">("extractive");
+  const [mode, setMode] = useState<GeneratorMode>(DEFAULT_GENERATOR_MODE);
   const [year, setYear] = useState(2026);
   const [status, setStatus] = useState("Checking backend…");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);
@@ -31,6 +38,10 @@ export default function Chat() {
     health()
       .then((h) => setStatus(formatHealthStatus(h)))
       .catch(() => setStatus("Backend unreachable — start FastAPI on :8000"));
+  }, []);
+
+  useEffect(() => {
+    setMode(loadGeneratorMode(window.localStorage));
   }, []);
 
   useEffect(() => {
@@ -60,7 +71,7 @@ export default function Chat() {
       const a = await sendChat({
         question: q,
         conversation_id: cid,
-        mode,
+        mode: chatRequestMode(mode),
         event_year: year,
         include_alumni: true,
       });
@@ -93,11 +104,15 @@ export default function Chat() {
             <select
               className="ml-2 rounded-md border border-slate-200 bg-white px-2 py-1 text-sm text-ink"
               value={mode}
-              onChange={(e) => setMode(e.target.value as typeof mode)}
+              onChange={(e) => {
+                const next = e.target.value as GeneratorMode;
+                setMode(next);
+                saveGeneratorMode(next, window.localStorage);
+              }}
             >
-              <option value="extractive">Extractive</option>
-              <option value="auto">Auto</option>
               <option value="llm">LLM (Bedrock)</option>
+              <option value="auto">Auto</option>
+              <option value="extractive">Extractive</option>
             </select>
           </label>
           <label className="text-xs font-medium text-ink-500">

@@ -167,6 +167,50 @@ describe("composePrimaryAnswer", () => {
     assert.equal(a, b);
     assert.ok(a.indexOf("13") < a.indexOf("14"));
   });
+
+  it("does not use Agenda December 4 when the conflict is Nov. 13 vs November 14th", () => {
+    const a11y = {
+      doc_id: "official/2026/accessibility-services",
+      title: "Accessibility services at re:Invent 2026",
+      section: "How to request a service",
+      source_url: "https://example",
+      event_year: 2026,
+      source_type: "official" as const,
+    };
+    const faq = { ...a11y, doc_id: "official/2026/faqs-accessibility", title: "re:Invent 2026 FAQs — Accessibility services" };
+    const agenda = { ...a11y, doc_id: "official/2026/agenda", title: "Agenda" };
+    const text = composePrimaryAnswer(
+      answer({
+        outcome_key: "unresolved_contradiction",
+        summary:
+          "The official sources disagree: one says Nov. 13, 2026 and the other says November 14th. " +
+          "Please confirm with AWS event support before relying on either date.",
+        claims: [
+          {
+            text: "The deadline for all requests is Nov. 13, 2026.",
+            quote: "The deadline for all requests is Nov. 13, 2026.",
+            citation: a11y,
+          },
+          {
+            text: "The event runs through Friday, December 4.",
+            quote: "Friday, December 4",
+            citation: agenda,
+          },
+        ],
+        notes: [
+          {
+            kind: "unresolved_contradiction",
+            text: "These two official sources disagree.",
+            citations: [a11y, faq],
+          },
+        ],
+      }),
+    );
+    assert.match(text, /disagree/i);
+    assert.match(text, /13/);
+    assert.match(text, /14/);
+    assert.equal(/December|\bDec\.?\s*4\b/i.test(text), false);
+  });
 });
 
 describe("safety vs detail notes", () => {

@@ -177,3 +177,11 @@ def topic_of(text: str) -> str | None:
 
 def tokenize(text: str) -> list[str]:
     return re.findall(r"[a-z0-9]{2,}", squash(text))
+
+
+_CONTENT_TOKEN = re.compile(r"[A-Za-z0-9]+")
+
+
+def content_tokens(s: str) -> list[tuple[str, int, int]]:
+    """Alphanumeric tokens with offsets in the original string. Punctuation is ignored."""
+    return [(m.group(0).lower(), m.start(), m.end()) for m in _CONTENT_TOKEN.finditer(s or "")]

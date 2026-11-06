@@ -25,8 +25,8 @@ _DOMAIN_STOP = {
     "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
-from .present import conflict_lead_summary
-from .verify import verify, verify_summary
+from .present import conflict_lead_summary, phrase_for_date_fact
+from .verify import align_quote, verify, verify_summary
 
 OUTCOME_LABEL = {
     "compatible": "Compatible",
@@ -139,6 +139,71 @@ def _friendly_refusal(out, reason, question, retriever, event_year, include_alum
     )
     out.update(refusal_reason=reason, message=msg, suggestions=sugg)
     return out
+
+
+def evidence_page(chunk: dict, active: list[dict] | None, retriever) -> str:
+    """Text the verifier may search.
+
+    On AWS, Bedrock Retrieve returns per-chunk text and document_text() is often
+    empty (no local copy of the doc). Never verify against only the first chunk
+    of a doc_id: union the local doc (if any) with every retrieved sibling chunk.
+    """
+    doc_id = chunk.get("doc_id")
+    parts: list[str] = []
+    seen: set[str] = set()
+
+    def add(text: str | None) -> None:
+        t = (text or "").strip()
+        if t and t not in seen:
+            seen.add(t)
+            parts.append(t)
+
+    if retriever is not None and doc_id:
+        try:
+            add(retriever.document_text(doc_id))
+        except Exception:
+            pass
+    add(chunk.get("text"))
+    for other in active or []:
+        if other.get("doc_id") == doc_id:
+            add(other.get("text"))
+    return "\n\n".join(parts)
+
+
+def _collect_verified(raw, active, retriever):
+    pages: dict[str, str] = {}
+    claims, dropped = [], []
+    for cl in raw:
+        try:
+            pi = int(cl["source"].split(".")[0].lstrip("P")) - 1
+            c = active[pi]
+        except Exception:
+            dropped.append(dict(cl, reason="unknown source passage"))
+            continue
+        key = c["doc_id"]
+        if key not in pages:
+            pages[key] = evidence_page(c, active, retriever)
+        page = pages[key]
+        quote = cl.get("quote") or ""
+        snapped, _span = align_quote(quote, page)
+        if snapped:
+            quote = snapped
+        ok, why, span = verify(cl.get("text") or "", quote, page)
+        if ok:
+            citation = _cite(c, span)
+            claims.append(
+                dict(
+                    text=cl["text"],
+                    quote=quote,
+                    citation=citation,
+                    citations=[citation],
+                    role="answer",
+                    alumni_experience=c.get("source_type") == "alumni_experience",
+                )
+            )
+        else:
+            dropped.append(dict(cl, reason=why))
+    return claims, dropped
 
 
 def _log_unanswered(store: Store, question: str, reason: str, event_year: int, conversation_id=None):
@@ -278,39 +343,45 @@ def ask(
             if p["outcome"] == "unresolved_contradiction"
             for x in (p["a"], p["b"])
         }
+        needed_by_id: dict[str, list] = {}
+        for p in res["pairs"]:
+            if p.get("outcome") != "unresolved_contradiction":
+                continue
+            for fa, fb in p.get("clash") or []:
+                if fa and fa[0] == "date":
+                    needed_by_id.setdefault(p["a"], []).append(fa)
+                if fb and fb[0] == "date":
+                    needed_by_id.setdefault(p["b"], []).append(fb)
         for pi, c in enumerate(active):
-            if c["id"] in conflict_ids and f"P{pi + 1}" not in cited:
-                for ui, t in unit_texts(c):
-                    if facts(t):
-                        raw.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="resolver"))
-
-    pages: dict[str, str] = {}
-    claims, dropped = [], []
-    for cl in raw:
-        try:
-            pi = int(cl["source"].split(".")[0].lstrip("P")) - 1
-            c = active[pi]
-        except Exception:
-            dropped.append(dict(cl, reason="unknown source passage"))
-            continue
-        key = c["doc_id"]
-        if key not in pages:
-            pages[key] = retriever.document_text(c["doc_id"]) or c.get("text") or ""
-        ok, why, span = verify(cl["text"], cl["quote"], pages[key])
-        if ok:
-            citation = _cite(c, span)
-            claims.append(
-                dict(
-                    text=cl["text"],
-                    quote=cl["quote"],
-                    citation=citation,
-                    citations=[citation],
-                    role="answer",
-                    alumni_experience=c.get("source_type") == "alumni_experience",
+            if c["id"] not in conflict_ids:
+                continue
+            uncited = f"P{pi + 1}" not in cited
+            needed = needed_by_id.get(c["id"]) or []
+            prefix = f"P{pi + 1}."
+            for ui, t in unit_texts(c):
+                want = (uncited and facts(t)) or any(phrase_for_date_fact(t, f) for f in needed)
+                if not want:
+                    continue
+                already = any(
+                    (cl.get("quote") or "") == t and str(cl.get("source") or "").startswith(prefix)
+                    for cl in raw
                 )
+                if already:
+                    continue
+                raw.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="resolver"))
+
+    claims, dropped = _collect_verified(raw, active, retriever)
+    if not claims and not isinstance(gen, ExtractiveGenerator):
+        fallback = ExtractiveGenerator()
+        extra = fallback.claims(question, profile, active)
+        more, more_dropped = _collect_verified(extra, active, retriever)
+        if more:
+            gen_error = (f"{gen_error}; " if gen_error else "") + (
+                "LLM produced no verified quotes; used retrieved source excerpts"
             )
-        else:
-            dropped.append(dict(cl, reason=why))
+            gen = fallback
+            claims = more
+            dropped.extend(more_dropped)
 
     summary = getattr(gen, "summary", None) if gen_error is None else None
     if res["outcome"] == "unresolved_contradiction" and claims:
@@ -319,7 +390,11 @@ def ask(
             dropped.append(
                 dict(text=summary, source="answer", quote="", reason="replaced: unresolved contradiction")
             )
-        summary = conflict_lead_summary(claims)
+        summary = conflict_lead_summary(
+            claims,
+            [p for p in res["pairs"] if p.get("outcome") == "unresolved_contradiction"],
+            {c["id"]: c for c in chunks},
+        )
     elif summary:
         ok, why = verify_summary(summary, [cl["quote"] for cl in claims])
         if not ok:

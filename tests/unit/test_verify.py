@@ -143,3 +143,63 @@ def test_its_contraction_does_not_match_its_without_apostrophe():
     )
     assert not ok
     assert "substring" in why
+
+
+def test_realistic_nova_quote_variants_still_match_terms():
+    """Variants seen when Nova copies Terms evidence with reformatting, not new facts."""
+    claim = "The grant covers Program Benefits including a conference pass, flight, and hotel."
+    variants = [
+        'Participants of the Program will receive the following benefits (Program Benefits):',
+        '[P1.U5] Participants of the Program will receive the following benefits ("Program Benefits"):',
+        'Section 1.4: Participants of the Program will receive the following benefits ("Program Benefits"):',
+        "Participants of the Program will receive the following benefits (**Program Benefits**):",
+        '- Participants of the Program will receive the following benefits ("Program Benefits"):',
+        "Participants of the Program will receive the following benefits ( “Program Benefits” ) :",
+    ]
+    for quote in variants:
+        ok, why, span = verify(claim, quote, TERMS_PAGE)
+        assert ok, (quote, why)
+        assert span is not None
+        snapped = TERMS_PAGE[span[0] : span[1]]
+        assert "Program Benefits" in snapped
+
+
+def test_paraphrase_is_not_treated_as_evidence():
+    ok, why, _ = verify(
+        "The grant covers a conference pass.",
+        "The program pays for a ticket, airfare, and lodging for attendees.",
+        TERMS_PAGE,
+    )
+    assert not ok
+    assert "substring" in why
+
+
+def test_evidence_page_unions_retrieved_chunks_when_local_doc_missing():
+    from app.services.ask import evidence_page
+
+    intro = "These Terms govern participation in the Program."
+    benefits = 'Participants of the Program will receive the following benefits ("Program Benefits"):'
+    class EmptyDoc:
+        def document_text(self, doc_id):
+            return ""
+
+    page = evidence_page(
+        {"doc_id": "terms", "text": intro},
+        [
+            {"doc_id": "terms", "text": intro},
+            {"doc_id": "terms", "text": benefits},
+        ],
+        EmptyDoc(),
+    )
+    ok_first_only, _, _ = verify(
+        "The grant covers Program Benefits.",
+        "benefits ('Program Benefits')",
+        intro,
+    )
+    assert not ok_first_only
+    ok, why, _ = verify(
+        "The grant covers Program Benefits.",
+        "benefits ('Program Benefits')",
+        page,
+    )
+    assert ok, why

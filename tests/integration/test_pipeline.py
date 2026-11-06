@@ -184,3 +184,136 @@ def test_llm_onesided_deadline_summary_is_replaced_with_both_dates(retriever, st
     assert any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or [])
     blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
     assert "13" in blob and "14" in blob
+    assert "December 4" not in (a.get("summary") or "")
+
+
+class _EmptyClaimsNova:
+    name = "fake-nova-empty"
+
+    def complete(self, system, user, **k):
+        return json.dumps({"answer": "", "claims": []})
+
+
+class _PrefixQuoteNova:
+    """Reformatting + source-prefix; quote is not character-identical to the unit."""
+
+    name = "fake-nova-prefix"
+
+    def complete(self, system, user, **k):
+        m = re.search(
+            r"\[(P\d+\.U\d+)\] (Participants of the Program will receive the following benefits "
+            r'\("Program Benefits"\):)',
+            user,
+        )
+        assert m, "expected Program Benefits unit"
+        return json.dumps(
+            {
+                "answer": "The grant covers a conference pass, roundtrip flight, and hotel.",
+                "claims": [
+                    {
+                        "text": "The grant covers Program Benefits: a conference pass, roundtrip flight, and hotel.",
+                        "source": m.group(1),
+                        "quote": f"[P1.U3] Section 1.4 Participants of the Program will receive the following benefits (Program Benefits):",
+                    }
+                ],
+            }
+        )
+
+
+class _Dec4NoiseNova:
+    """Live-style: Nov. 13 claim plus Agenda December 4; FAQ November 14th omitted."""
+
+    name = "fake-nova-dec4"
+
+    def complete(self, system, user, **k):
+        m13 = re.search(r"\[(P\d+\.U\d+)\](.*Nov\.?\s*13[\s\S]{0,80})", user)
+        m_dec = re.search(r"\[(P\d+\.U\d+)\](.*December 4[\s\S]{0,40})", user)
+        assert m13, "expected Nov. 13 unit"
+        claims = [
+            {
+                "text": "The deadline for all requests is Nov. 13, 2026.",
+                "source": m13.group(1),
+                "quote": "The deadline for all requests is Nov. 13, 2026.",
+            }
+        ]
+        if m_dec:
+            claims.append(
+                {
+                    "text": "The event runs through Friday, December 4.",
+                    "source": m_dec.group(1),
+                    "quote": "Friday, December 4",
+                }
+            )
+        return json.dumps({"answer": "The deadline for all requests is Nov. 13, 2026", "claims": claims})
+
+
+def test_llm_empty_claims_still_answers_from_retrieved_terms(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_EmptyClaimsNova()),
+    )
+    assert a["refused"] is False
+    assert a["claims"]
+    blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
+    assert re.search(r"conference pass", blob, re.I)
+    assert a.get("generator_error")
+
+
+def test_llm_source_prefix_and_stripped_quotes_are_kept(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_PrefixQuoteNova()),
+    )
+    assert a["claims"]
+    assert any("Program Benefits" in (c.get("quote") or "") for c in a["claims"])
+
+
+def test_conflict_lead_uses_faq_nov_14_not_agenda_december_4(retriever, store):
+    a = ask(
+        "When is the deadline to request accessibility accommodations for re:Invent 2026?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_Dec4NoiseNova()),
+    )
+    assert a["outcome_key"] == "unresolved_contradiction"
+    lead = a.get("summary") or ""
+    assert "disagree" in lead.lower()
+    assert "13" in lead and "14" in lead
+    assert "December" not in lead
+    blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
+    assert "14" in blob
+
+
+class _NoLocalDoc:
+    """Bedrock-shaped retriever: chunk text only, no full document body."""
+
+    name = "bedrock-sim"
+
+    def __init__(self, inner):
+        self.inner = inner
+
+    def retrieve(self, *a, **k):
+        return self.inner.retrieve(*a, **k)
+
+    def document_text(self, doc_id):
+        return ""
+
+
+def test_grant_coverage_verifies_when_local_document_text_is_empty(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=_NoLocalDoc(retriever),
+        store=store,
+        generator=BedrockGenerator(client=_QuoteStyleNova()),
+    )
+    assert a["refused"] is False
+    assert a["claims"]
+    assert any("Program Benefits" in (c.get("quote") or "") for c in a["claims"])

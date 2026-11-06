@@ -56,11 +56,33 @@ function dayNumber(phrase: string): number | null {
   return m ? Number(m[0]) : null;
 }
 
+export function conflictDocIds(answer: Pick<ChatResponse, "notes">): Set<string> {
+  const ids = new Set<string>();
+  for (const n of answer.notes || []) {
+    if (n.kind !== "unresolved_contradiction") continue;
+    for (const c of n.citations || []) {
+      if (c.doc_id) ids.add(c.doc_id);
+    }
+  }
+  return ids;
+}
+
+function claimDocId(c: Claim): string | undefined {
+  return c.citation?.doc_id || c.citations?.find((x) => x.doc_id)?.doc_id;
+}
+
 /** One phrase per distinct day-of-month, sorted by day — never by retrieval score. */
-export function conflictingDatePhrases(claims: Claim[] | undefined): string[] {
+export function conflictingDatePhrases(claims: Claim[] | undefined, docIds?: Set<string>): string[] {
   const list = claims || [];
   const official = list.filter((c) => !c.alumni_experience);
-  const pool = official.length ? official : list;
+  let pool = official.length ? official : list;
+  if (docIds && docIds.size) {
+    const scoped = pool.filter((c) => {
+      const id = claimDocId(c);
+      return id ? docIds.has(id) : false;
+    });
+    if (scoped.length) pool = scoped;
+  }
   const mentions = dateMentions(...pool.map((c) => `${c.text || ""} ${c.quote || ""}`));
   const byDay = new Map<number, string>();
   for (const phrase of mentions) {
@@ -71,14 +93,25 @@ export function conflictingDatePhrases(claims: Claim[] | undefined): string[] {
   return [...byDay.keys()].sort((a, b) => a - b).map((d) => byDay.get(d) as string);
 }
 
+function leadFromPhrases(phrases: string[]): string {
+  return (
+    `The official sources disagree: one says ${phrases[0]} and the other says ${phrases[1]}. ` +
+    "Please confirm with AWS event support before relying on either date."
+  );
+}
+
+export function isConflictSummary(text: string | null | undefined): boolean {
+  const s = (text || "").trim();
+  if (!s) return false;
+  if (!/disagree/i.test(s)) return false;
+  if (/^\s*The deadline for all requests is/i.test(s)) return false;
+  return true;
+}
+
 export function conflictLead(answer: ChatResponse): string {
-  const phrases = conflictingDatePhrases(answer.claims);
-  if (phrases.length >= 2) {
-    return (
-      `The official sources disagree: one says ${phrases[0]} and the other says ${phrases[1]}. ` +
-      "Please confirm with AWS event support before relying on either date."
-    );
-  }
+  const phrases = conflictingDatePhrases(answer.claims, conflictDocIds(answer));
+  if (phrases.length >= 2) return leadFromPhrases(phrases);
+  if (isConflictSummary(answer.summary)) return (answer.summary || "").trim();
   const note = (answer.notes || []).find((n) => n.kind === "unresolved_contradiction");
   if (note?.text) return note.text;
   return (
@@ -97,6 +130,9 @@ export function composePrimaryAnswer(answer: ChatResponse): string {
     return (answer.message || answer.refusal || "").trim();
   }
   if (answer.outcome_key === "unresolved_contradiction") {
+    const phrases = conflictingDatePhrases(answer.claims, conflictDocIds(answer));
+    if (phrases.length >= 2) return leadFromPhrases(phrases);
+    if (isConflictSummary(answer.summary)) return (answer.summary || "").trim();
     return conflictLead(answer);
   }
   const summary = (answer.summary || "").trim();

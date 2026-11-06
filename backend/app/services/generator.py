@@ -12,6 +12,7 @@ import time
 from ..config import GENERATOR_MODE, LLM_TIMEOUT_S, use_aws
 from .llm import LLMClient, LLMError, get_llm
 from .textnorm import tokenize
+from .verify import align_quote
 from .index import EXPAND, STOP as INDEX_STOP
 
 SYSTEM = """You answer questions from AWS All Builders Welcome (ABW) grant recipients and alumni advisors.
@@ -23,6 +24,7 @@ Use "answer": "" only with no claims. Write at most 10 claims, most important fi
 Rules:
 1. Each claim is one plain-English sentence addressed to the reader ("You may ...", "The grant covers ...").
 2. "quote" is copied EXACTLY, character for character, from the unit named in "source" (a contiguous substring).
+   Copy the unit text as-is; do not rephrase, add labels like [P1.U3], or change punctuation.
 3. Every number and every time period in "text" (day, week, month, year, hour) must appear in its quote.
    Never convert periods: a day is not a week; keep the wording of deadlines.
 4. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
@@ -189,15 +191,22 @@ class BedrockGenerator(Generator):
                 continue
             self.attempts.append(dict(attempt=attempt, ok=True, parsed=how))
             self.summary = str(data.get("answer") or "").strip() or None
-            return [
-                dict(
-                    text=str(c.get("text", "")),
-                    source=str(c.get("source", "")),
-                    quote=str(c.get("quote", "")),
-                )
-                for c in data["claims"]
-                if isinstance(c, dict)
-            ]
+            out = []
+            for c in data["claims"]:
+                if not isinstance(c, dict):
+                    continue
+                quote = str(c.get("quote", ""))
+                src = str(c.get("source", ""))
+                try:
+                    pi = int(src.split(".")[0].lstrip("P")) - 1
+                    page = chunks[pi].get("text") or ""
+                    snapped, _ = align_quote(quote, page)
+                    if snapped:
+                        quote = snapped
+                except Exception:
+                    pass
+                out.append(dict(text=str(c.get("text", "")), source=src, quote=quote))
+            return out
         raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
 
 
