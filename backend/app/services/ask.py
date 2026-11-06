@@ -25,6 +25,7 @@ _DOMAIN_STOP = {
     "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
+from .present import conflict_lead_summary
 from .verify import verify, verify_summary
 
 OUTCOME_LABEL = {
@@ -312,7 +313,14 @@ def ask(
             dropped.append(dict(cl, reason=why))
 
     summary = getattr(gen, "summary", None) if gen_error is None else None
-    if summary:
+    if res["outcome"] == "unresolved_contradiction" and claims:
+        # Never publish a one-sided LLM summary when official sources conflict.
+        if summary:
+            dropped.append(
+                dict(text=summary, source="answer", quote="", reason="replaced: unresolved contradiction")
+            )
+        summary = conflict_lead_summary(claims)
+    elif summary:
         ok, why = verify_summary(summary, [cl["quote"] for cl in claims])
         if not ok:
             dropped.append(dict(text=summary, source="answer", quote="", reason=why))

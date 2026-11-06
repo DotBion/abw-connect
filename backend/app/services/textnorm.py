@@ -4,11 +4,17 @@ from __future__ import annotations
 import re
 import unicodedata
 
-_QUOTES = {
-    "\u2018": "'",
-    "\u2019": "'",
-    "\u201c": '"',
-    "\u201d": '"',
+# Straight/curly and single/double quotes and apostrophes fold to one character so
+# evidence matching does not reject "Program Benefits" vs 'Program Benefits'.
+_QUOTE_CHARS = (
+    "\u2018",  # ‘
+    "\u2019",  # ’
+    "\u201c",  # “
+    "\u201d",  # ”
+    "'",
+)
+
+_DASH_SPACE = {
     "\u2013": "-",
     "\u2014": "-",
     "\u00a0": " ",
@@ -140,9 +146,17 @@ TOPICS: dict[str, list[str]] = {
 }
 
 
+def fold_quotes(s: str) -> str:
+    """Map straight/curly and single/double quotes and apostrophes to one character."""
+    for ch in _QUOTE_CHARS:
+        s = s.replace(ch, '"')
+    return s
+
+
 def norm(s: str) -> str:
     s = unicodedata.normalize("NFKC", s or "")
-    for a, b in _QUOTES.items():
+    s = fold_quotes(s)
+    for a, b in _DASH_SPACE.items():
         s = s.replace(a, b)
     s = re.sub(r"[ \t]+", " ", s)
     return s

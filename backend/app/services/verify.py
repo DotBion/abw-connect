@@ -1,6 +1,7 @@
 """Claim verification. A matching quote proves the source, not the claim.
 
-1. The quote must be a substring of the stored source text (whitespace/case-insensitive).
+1. The quote must be a substring of the stored source text (whitespace/case-insensitive;
+   straight/curly and single/double quotes and apostrophes are treated as equivalent).
 2. Every count, date fragment, and every period word in the claim must also appear in the quoted span.
 A claim failing either check is dropped.
 """
@@ -45,7 +46,7 @@ def _periods(s: str) -> set[str]:
 
 def locate(quote: str, page_text: str) -> tuple[int, int] | None:
     """Return (start, end) of quote inside page_text, or None."""
-    words = re.findall(r"\S+", quote.strip())
+    words = re.findall(r"\S+", norm(quote).strip())
     if not words:
         return None
     pat = r"\s+".join(re.escape(w) for w in words)

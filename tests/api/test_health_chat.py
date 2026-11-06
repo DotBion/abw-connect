@@ -9,6 +9,7 @@ def test_health_mock_mode(client):
     assert body["mock"] is True
     assert body["documents"] >= 1
     assert body["retriever"] == "local"
+    assert body.get("knowledge_base") is False
 
 
 def test_chat_answers_eligibility(client):
@@ -38,6 +39,10 @@ def test_chat_surfaces_nov_13_vs_14_conflict(client):
     assert any(n["kind"] == "unresolved_contradiction" for n in a["notes"])
     blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
     assert "13" in blob and "14" in blob
+    lead = a.get("summary") or ""
+    assert "disagree" in lead.lower()
+    assert "13" in lead and "14" in lead
+    assert not lead.lower().lstrip().startswith("the deadline for all requests is")
 
 
 def test_refusal_logs_unanswered(client):

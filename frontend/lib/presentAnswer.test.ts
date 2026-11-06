@@ -1,0 +1,241 @@
+import assert from "node:assert/strict";
+import { describe, it } from "node:test";
+import type { ChatResponse } from "../services/api.ts";
+import {
+  composePrimaryAnswer,
+  detailNotes,
+  formatHealthStatus,
+  hasTraceDetails,
+  isRefusalLike,
+  safetyNotes,
+  shortGenerator,
+  uniqueClaimTexts,
+} from "./presentAnswer.ts";
+
+function answer(partial: Partial<ChatResponse>): ChatResponse {
+  return {
+    conversation_id: "x",
+    turn: 1,
+    question: "q",
+    kind: "answer",
+    refused: false,
+    claims: [],
+    notes: [],
+    ...partial,
+  };
+}
+
+describe("composePrimaryAnswer", () => {
+  it("uses the verified summary when present, not the individual claims", () => {
+    const text = composePrimaryAnswer(
+      answer({
+        summary: "The grant covers a conference pass, roundtrip flight, and hotel.",
+        claims: [
+          {
+            text: "Participants receive Program Benefits.",
+            quote: "benefits (\"Program Benefits\")",
+            citation: {
+              doc_id: "t",
+              title: "Terms",
+              section: "1.4",
+              source_url: "https://example",
+              event_year: 2026,
+              source_type: "official",
+            },
+          },
+        ],
+      }),
+    );
+    assert.equal(text, "The grant covers a conference pass, roundtrip flight, and hotel.");
+    assert.equal(text.includes("Participants receive"), false);
+  });
+
+  it("composes from verified claim texts when there is no summary", () => {
+    const text = composePrimaryAnswer(
+      answer({
+        claims: [
+          {
+            text: "A full conference pass to the Event you applied for;",
+            quote: "A full conference pass to the Event you applied for;",
+            citation: {
+              doc_id: "t",
+              title: "Terms",
+              section: "1.4",
+              source_url: "https://example",
+              event_year: 2026,
+              source_type: "official",
+            },
+          },
+          {
+            text: "Hotel accommodations in Event Location during the Event.",
+            quote: "Hotel accommodations in Event Location during the Event.",
+            citation: {
+              doc_id: "t",
+              title: "Terms",
+              section: "1.4",
+              source_url: "https://example",
+              event_year: 2026,
+              source_type: "official",
+            },
+          },
+        ],
+      }),
+    );
+    assert.match(text, /conference pass/);
+    assert.match(text, /Hotel accommodations/);
+  });
+
+  it("does not invent claims: empty verified data yields an empty narrative", () => {
+    assert.equal(composePrimaryAnswer(answer({ summary: null, claims: [] })), "");
+  });
+
+  it("keeps refusal and task-request copy as primary content", () => {
+    assert.equal(
+      composePrimaryAnswer(
+        answer({ kind: "task_request", refused: true, message: "I can't write an email for you." }),
+      ),
+      "I can't write an email for you.",
+    );
+    assert.equal(isRefusalLike(answer({ kind: "off_topic", refused: false })), true);
+  });
+
+  it("does not lead an unresolved conflict with a single definitive date", () => {
+    const cit = {
+      doc_id: "a",
+      title: "Accessibility",
+      section: "How to request",
+      source_url: "https://example",
+      event_year: 2026,
+      source_type: "official" as const,
+    };
+    const text = composePrimaryAnswer(
+      answer({
+        outcome_key: "unresolved_contradiction",
+        summary: "The deadline for all requests is Nov. 13, 2026",
+        claims: [
+          {
+            text: "The deadline for all requests is Nov. 13, 2026.",
+            quote: "The deadline for all requests is Nov. 13, 2026.",
+            citation: cit,
+          },
+          {
+            text: "All requests must be received by November 14th.",
+            quote: "all requests must be received by November 14th.",
+            citation: { ...cit, doc_id: "faq", title: "FAQs" },
+          },
+        ],
+        notes: [
+          {
+            kind: "unresolved_contradiction",
+            text: "These two official sources disagree and neither states that it overrides the other.",
+          },
+        ],
+      }),
+    );
+    assert.match(text, /disagree/i);
+    assert.match(text, /13/);
+    assert.match(text, /14/);
+    assert.equal(/^The deadline for all requests is/i.test(text), false);
+    assert.ok(text.toLowerCase().indexOf("disagree") < text.indexOf("13"));
+  });
+
+  it("does not let claim order choose which conflict date is the winner", () => {
+    const cit = {
+      doc_id: "a",
+      title: "A",
+      section: "",
+      source_url: "",
+      event_year: 2026,
+      source_type: "official" as const,
+    };
+    const c13 = {
+      text: "The deadline for all requests is Nov. 13, 2026.",
+      quote: "The deadline for all requests is Nov. 13, 2026.",
+      citation: cit,
+    };
+    const c14 = {
+      text: "all requests must be received by November 14th.",
+      quote: "all requests must be received by November 14th.",
+      citation: cit,
+    };
+    const a = composePrimaryAnswer(
+      answer({ outcome_key: "unresolved_contradiction", summary: "Nov. 13 only", claims: [c14, c13] }),
+    );
+    const b = composePrimaryAnswer(
+      answer({ outcome_key: "unresolved_contradiction", summary: "Nov. 13 only", claims: [c13, c14] }),
+    );
+    assert.equal(a, b);
+    assert.ok(a.indexOf("13") < a.indexOf("14"));
+  });
+});
+
+describe("safety vs detail notes", () => {
+  it("keeps contradiction language on the primary card", () => {
+    const notes = [
+      { kind: "unresolved_contradiction", text: "Official sources disagree on Nov. 13 vs November 14th." },
+      { kind: "alumni_experience", text: "Some passages are personal alumni experience." },
+    ];
+    const safety = safetyNotes(notes);
+    assert.equal(safety.length, 1);
+    assert.equal(safety[0].kind, "unresolved_contradiction");
+    assert.equal(detailNotes(notes)[0].kind, "alumni_experience");
+  });
+});
+
+describe("uniqueClaimTexts", () => {
+  it("drops duplicate claim text", () => {
+    const c = {
+      text: "Same fact.",
+      quote: "Same fact.",
+      citation: {
+        doc_id: "t",
+        title: "T",
+        section: "",
+        source_url: "",
+        event_year: 2026,
+        source_type: "official",
+      },
+    };
+    assert.deepEqual(uniqueClaimTexts([c, { ...c }]), ["Same fact."]);
+  });
+});
+
+describe("hasTraceDetails", () => {
+  it("is true when claims or technical fields exist", () => {
+    assert.equal(hasTraceDetails(answer({})), false);
+    assert.equal(hasTraceDetails(answer({ generator: "extractive", latency_ms: 12 })), true);
+  });
+});
+
+describe("formatHealthStatus", () => {
+  it("does not imply an empty corpus in Bedrock mode when local index count is 0", () => {
+    const label = formatHealthStatus({
+      mock: false,
+      retriever: "bedrock",
+      documents: 0,
+      default_generator: "llm:bedrock:amazon.nova-lite-v1:0",
+      knowledge_base: true,
+    });
+    assert.equal(/0 docs/i.test(label), false);
+    assert.match(label, /Knowledge base/i);
+    assert.match(label, /Bedrock Retrieve/i);
+  });
+
+  it("still shows the local document count in mock mode", () => {
+    const label = formatHealthStatus({
+      mock: true,
+      retriever: "local",
+      documents: 12,
+      default_generator: "extractive",
+    });
+    assert.match(label, /12 local docs/);
+    assert.match(label, /mock/);
+  });
+});
+
+describe("shortGenerator", () => {
+  it("shortens Bedrock model ids", () => {
+    assert.equal(shortGenerator("extractive"), "extractive");
+    assert.match(shortGenerator("llm:bedrock:amazon.nova-lite-v1:0") || "", /nova-lite/i);
+  });
+});

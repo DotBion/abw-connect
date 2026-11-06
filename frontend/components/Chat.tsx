@@ -2,6 +2,7 @@
 
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { health, sendChat, type ChatResponse } from "@/services/api";
+import { formatHealthStatus } from "@/lib/presentAnswer";
 import MessageBubble from "./MessageBubble";
 
 type Row =
@@ -28,11 +29,7 @@ export default function Chat() {
 
   useEffect(() => {
     health()
-      .then((h) =>
-        setStatus(
-          `${h.documents} docs · ${h.retriever}${h.mock ? " (mock)" : ""} · ${h.default_generator}`,
-        ),
-      )
+      .then((h) => setStatus(formatHealthStatus(h)))
       .catch(() => setStatus("Backend unreachable — start FastAPI on :8000"));
   }, []);
 

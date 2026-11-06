@@ -28,6 +28,24 @@ export type Note = {
   citations?: Citation[];
 };
 
+export type PassageTrace = {
+  id?: string;
+  title?: string;
+  section?: string;
+  source_type?: string;
+  event_year?: number;
+  score?: number;
+  primary?: boolean;
+  suppressed?: boolean;
+};
+
+export type DroppedClaim = {
+  text?: string;
+  quote?: string;
+  reason?: string;
+  source?: string;
+};
+
 export type ChatResponse = {
   conversation_id: string;
   turn: number;
@@ -49,6 +67,17 @@ export type ChatResponse = {
   generator_error?: string | null;
   latency_ms?: number;
   topic?: string | null;
+  passages?: PassageTrace[];
+  dropped?: DroppedClaim[];
+};
+
+export type HealthResponse = {
+  status: string;
+  mock: boolean;
+  retriever: string;
+  documents: number;
+  default_generator: string;
+  knowledge_base?: boolean;
 };
 
 export type UnansweredItem = {
@@ -83,13 +112,7 @@ async function parse<T>(res: Response): Promise<T> {
 
 export async function health() {
   const res = await fetch(`${API_URL}/api/health`);
-  return parse<{
-    status: string;
-    mock: boolean;
-    retriever: string;
-    documents: number;
-    default_generator: string;
-  }>(res);
+  return parse<HealthResponse>(res);
 }
 
 export async function sendChat(body: {

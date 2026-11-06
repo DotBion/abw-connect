@@ -31,6 +31,7 @@ def health():
         status="ok",
         mock=not use_aws(),
         retriever=retriever.name,
+        knowledge_base=use_aws() and retriever.name == "bedrock",
         documents=n_docs,
         chunks=n_chunks,
         default_generator=get_generator(None).name,

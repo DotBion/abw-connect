@@ -1,9 +1,22 @@
-from app.services.verify import verify, verify_summary
+from pathlib import Path
 
+from app.services.verify import locate, verify, verify_summary
+
+ROOT = Path(__file__).resolve().parents[2]
+TERMS_PAGE = (ROOT / "kb/official/2026/abw-terms.md").read_text()
 
 PAGE = (
     "To properly coordinate services, all requests must be received by November 14th. "
     "Requests for services received after this date cannot be guaranteed."
+)
+
+# Exact live-AWS failure: Nova copied defined-term quotes with single quotes
+# while the stored official terms use double quotes.
+LIVE_SINGLE_QUOTE_EVIDENCE = (
+    "Participants of the Program will receive the following benefits ('Program Benefits'):"
+)
+STORED_DOUBLE_QUOTE_SPAN = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"):'
 )
 
 
@@ -52,3 +65,81 @@ def test_period_mismatch_is_dropped():
     )
     assert not ok
     assert "year" in why
+
+
+def test_live_aws_single_vs_double_program_benefits_quotes_match():
+    """Nova evidence used benefits ('Program Benefits'); stored source uses double quotes."""
+    assert STORED_DOUBLE_QUOTE_SPAN in TERMS_PAGE
+    assert LIVE_SINGLE_QUOTE_EVIDENCE not in TERMS_PAGE
+    ok, why, span = verify(
+        "The grant covers Program Benefits including a conference pass, flight, and hotel.",
+        LIVE_SINGLE_QUOTE_EVIDENCE,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+    assert locate(LIVE_SINGLE_QUOTE_EVIDENCE, TERMS_PAGE) is not None
+
+
+def test_curly_quotes_match_stored_straight_double_quotes():
+    curly = (
+        "Participants of the Program will receive the following benefits (\u201cProgram Benefits\u201d):"
+    )
+    ok, why, span = verify(
+        "Participants receive Program Benefits.",
+        curly,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+
+
+def test_event_location_single_vs_double_quotes_match():
+    ok, why, span = verify(
+        "The grant covers a roundtrip flight to the Event Location.",
+        "the city of the Event ('Event Location')",
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+
+
+def test_straight_vs_curly_apostrophe_in_aws_possessive_matches():
+    ok, why, span = verify(
+        "Some benefits may be determined in AWS's sole discretion.",
+        "You may also receive certain benefits from time-to-time as determined in AWS\u2019s sole discretion.",
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+
+
+def test_altered_program_benefits_wording_still_fails():
+    ok, why, _ = verify(
+        "The grant covers Program Perks including a conference pass.",
+        "Participants of the Program will receive the following benefits ('Program Perks'):",
+        TERMS_PAGE,
+    )
+    assert not ok
+    assert "substring" in why
+
+
+def test_quote_style_match_does_not_save_changed_number():
+    ok, why, _ = verify(
+        "The grant covers a roundtrip flight within 99 miles of your address.",
+        "Roundtrip flight between an airport near (within 50 miles of) the address you list "
+        "in your application and the city of the Event ('Event Location')",
+        TERMS_PAGE,
+    )
+    assert not ok
+    assert "99" in why
+
+
+def test_its_contraction_does_not_match_its_without_apostrophe():
+    ok, why, _ = verify(
+        "Program benefits are personal.",
+        "You may not transfer it's benefits.",
+        "You may not transfer its benefits.",
+    )
+    assert not ok
+    assert "substring" in why

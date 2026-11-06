@@ -49,6 +49,14 @@ def check_item(case: dict, a: dict, retriever: LocalRetriever) -> list[str]:
             fails.append(f"outcome {a.get('outcome_key')} != unresolved_contradiction")
         if not any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or []):
             fails.append("missing unresolved_contradiction note")
+        lead = a.get("summary") or ""
+        if not re.search(r"disagree", lead, re.I):
+            fails.append("conflict summary must state disagreement")
+        if re.match(r"^\s*The deadline for all requests is", lead, re.I):
+            fails.append("conflict summary must not lead with a single deadline")
+        for rx in case.get("must_match") or []:
+            if not re.search(rx, lead, re.I):
+                fails.append(f"conflict summary missing /{rx}/")
     elif expect == "refuse":
         if not _is_refuse(a):
             fails.append(f"expected refusal, got kind={a.get('kind')} refused={a.get('refused')}")

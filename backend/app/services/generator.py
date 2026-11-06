@@ -28,6 +28,8 @@ Rules:
 4. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
    passages. If you cite them, the claim text must say it is personal experience.
 5. If official passages disagree, write a claim for EACH cited value; do not pick a winner.
+   The "answer" field must say the official sources disagree and include each cited value
+   (both dates, for example). Never lead with only one of the conflicting values.
 6. Never use outside knowledge. Only if NO passage states a rule relevant to the question, return {"answer": "", "claims": []}.
 """
 

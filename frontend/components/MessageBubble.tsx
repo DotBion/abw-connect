@@ -5,6 +5,13 @@ import type { ChatResponse } from "@/services/api";
 import { flagUnanswered, sendFeedback } from "@/services/api";
 import CitationChip from "./CitationChip";
 import ConflictCallout from "./ConflictCallout";
+import {
+  composePrimaryAnswer,
+  detailNotes,
+  hasTraceDetails,
+  isRefusalLike,
+  safetyNotes,
+} from "@/lib/presentAnswer";
 
 type Props = {
   role: "user" | "assistant";
@@ -49,7 +56,12 @@ export default function MessageBubble({ role, text, answer, loading, error, onSu
   if (!answer) return null;
 
   const suggestions = answer.suggestions || [];
-  const showClaims = answer.kind === "answer" && !answer.refused && (answer.claims || []).length > 0;
+  const narrative = composePrimaryAnswer(answer);
+  const safety = safetyNotes(answer.notes);
+  const extras = detailNotes(answer.notes);
+  const showTrace = hasTraceDetails(answer);
+  const claims = answer.claims || [];
+  const conflict = answer.outcome_key === "unresolved_contradiction";
 
   async function onThumb(which: "up" | "down") {
     if (!answer) return;
@@ -84,66 +96,13 @@ export default function MessageBubble({ role, text, answer, loading, error, onSu
 
   return (
     <div className="max-w-[94%] rounded-2xl rounded-bl-md border border-slate-200 bg-white px-4 py-3 text-sm">
-      <div className="mb-2 flex flex-wrap items-center gap-2 text-xs">
-        {answer.outcome && !answer.refused ? (
-          <span
-            className={
-              answer.outcome_key === "unresolved_contradiction"
-                ? "rounded-full bg-red-100 px-2 py-0.5 font-semibold text-red-800"
-                : "rounded-full bg-emerald-100 px-2 py-0.5 font-semibold text-emerald-800"
-            }
-          >
-            {answer.outcome}
-          </span>
-        ) : null}
-        {answer.generator ? (
-          <span className="rounded-full bg-slate-100 px-2 py-0.5 text-ink-500">{answer.generator}</span>
-        ) : null}
-        {typeof answer.latency_ms === "number" ? (
-          <span className="text-slate-400">{answer.latency_ms} ms</span>
-        ) : null}
-      </div>
+      {narrative ? (
+        <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink">{narrative}</p>
+      ) : isRefusalLike(answer) ? null : (
+        <p className="text-ink-500">No verified answer to show.</p>
+      )}
 
-      {answer.generator_error ? (
-        <p className="mb-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">
-          Generation timed out or failed; fell back to extractive quotes.
-        </p>
-      ) : null}
-
-      {answer.turn_type === "follow_up" && answer.interpreted_as ? (
-        <p className="mb-2 text-xs text-ink-500">
-          Interpreted as: <span className="font-medium text-ink">{answer.interpreted_as}</span>
-        </p>
-      ) : null}
-
-      {answer.refused || answer.kind === "greeting" || answer.kind === "off_topic" || answer.kind === "task_request" ? (
-        <p className="whitespace-pre-wrap">{answer.message || answer.refusal}</p>
-      ) : null}
-
-      {answer.summary && showClaims ? <p className="mb-2 font-semibold">{answer.summary}</p> : null}
-
-      {showClaims ? (
-        <ul className="space-y-3">
-          {answer.claims.slice(0, 8).map((c, i) => (
-            <li key={i}>
-              <p>{c.text}</p>
-              <div className="mt-1 flex flex-wrap gap-1.5">
-                {(c.citations || [c.citation]).filter(Boolean).map((cit, j) => (
-                  <CitationChip key={j} citation={cit} />
-                ))}
-              </div>
-              {c.quote && c.quote.trim() !== c.text.trim() ? (
-                <p className="mt-1 text-xs italic text-slate-500">“{c.quote}”</p>
-              ) : null}
-            </li>
-          ))}
-        </ul>
-      ) : null}
-      {showClaims && answer.claims.length > 8 ? (
-        <p className="mt-2 text-xs text-ink-500">+ {answer.claims.length - 8} more verified excerpts</p>
-      ) : null}
-
-      <ConflictCallout notes={answer.notes || []} />
+      {safety.length ? <ConflictCallout notes={safety} /> : null}
 
       {suggestions.length ? (
         <ul className="mt-3 space-y-1">
@@ -159,6 +118,107 @@ export default function MessageBubble({ role, text, answer, loading, error, onSu
             </li>
           ))}
         </ul>
+      ) : null}
+
+      {showTrace ? (
+        <details className="mt-3 rounded-lg border border-slate-200 bg-slate-50 px-3 py-2">
+          <summary className="cursor-pointer select-none text-sm font-medium text-ink-700 outline-none marker:text-ink-500 focus-visible:ring-2 focus-visible:ring-accent">
+            View details
+          </summary>
+          <div className="mt-3 space-y-4 text-sm">
+            <section>
+              <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Trace</h3>
+              <dl className="mt-1 grid grid-cols-[auto_1fr] gap-x-3 gap-y-1 text-xs text-ink-500">
+                {answer.outcome ? (
+                  <>
+                    <dt>Outcome</dt>
+                    <dd className={conflict ? "font-medium text-red-800" : ""}>{answer.outcome}</dd>
+                  </>
+                ) : null}
+                {answer.generator ? (
+                  <>
+                    <dt>Generator</dt>
+                    <dd>{answer.generator}</dd>
+                  </>
+                ) : null}
+                {typeof answer.latency_ms === "number" ? (
+                  <>
+                    <dt>Latency</dt>
+                    <dd>{answer.latency_ms} ms</dd>
+                  </>
+                ) : null}
+                {answer.turn_type === "follow_up" && answer.interpreted_as ? (
+                  <>
+                    <dt>Interpreted as</dt>
+                    <dd>{answer.interpreted_as}</dd>
+                  </>
+                ) : null}
+                {answer.topic ? (
+                  <>
+                    <dt>Topic</dt>
+                    <dd>{answer.topic}</dd>
+                  </>
+                ) : null}
+              </dl>
+              {answer.generator_error ? (
+                <p className="mt-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">
+                  Generation timed out or failed; fell back to extractive quotes.
+                </p>
+              ) : null}
+            </section>
+
+            {claims.length ? (
+              <section>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Evidence</h3>
+                <ul className="mt-2 space-y-3">
+                  {claims.map((c, i) => (
+                    <li key={i}>
+                      <p>{c.text}</p>
+                      <div className="mt-1 flex flex-wrap gap-1.5">
+                        {(c.citations || [c.citation]).filter(Boolean).map((cit, j) => (
+                          <CitationChip key={j} citation={cit} />
+                        ))}
+                      </div>
+                      {c.quote ? <p className="mt-1 text-xs italic text-slate-500">“{c.quote}”</p> : null}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {extras.length ? <ConflictCallout notes={extras} /> : null}
+
+            {answer.passages?.length ? (
+              <section>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Retrieved</h3>
+                <ul className="mt-1 space-y-1 text-xs text-ink-500">
+                  {answer.passages.map((p, i) => (
+                    <li key={p.id || i}>
+                      {[p.title, p.section, p.source_type, p.event_year, p.suppressed ? "suppressed" : null]
+                        .filter(Boolean)
+                        .join(" · ")}
+                      {typeof p.score === "number" ? ` · score ${p.score}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+
+            {answer.dropped?.length ? (
+              <section>
+                <h3 className="text-xs font-semibold uppercase tracking-wide text-ink-500">Verifier</h3>
+                <ul className="mt-1 space-y-1 text-xs text-ink-500">
+                  {answer.dropped.map((d, i) => (
+                    <li key={i}>
+                      {d.reason || "dropped"}
+                      {d.text ? ` — ${d.text.slice(0, 160)}` : ""}
+                    </li>
+                  ))}
+                </ul>
+              </section>
+            ) : null}
+          </div>
+        </details>
       ) : null}
 
       {answer.kind === "answer" || answer.refused ? (
