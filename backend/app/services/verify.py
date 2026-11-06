@@ -137,13 +137,15 @@ _CLAIM_LIGHT = INDEX_STOP | {
 # Same-fact paraphrases (airfare/flight), not retrieval expansions (cover→hotel).
 _SYNONYM = {
     "airfare": ["flight", "roundtrip"],
-    "flight": ["airfare", "roundtrip"],
+    "flight": ["airfare", "roundtrip", "travel"],
     "roundtrip": ["flight", "airfare"],
+    "travel": ["flight", "airfare"],
     "lodging": ["hotel", "accommodations"],
     "hotel": ["lodging", "accommodations"],
     "accommodations": ["hotel", "lodging"],
-    "ticket": ["pass"],
-    "pass": ["ticket"],
+    "ticket": ["pass", "badge"],
+    "pass": ["ticket", "badge"],
+    "badge": ["pass", "ticket"],
     "minutes": ["time"],
     "venues": ["properties", "venue"],
     "properties": ["venues", "venue"],
@@ -493,9 +495,9 @@ def verify(claim_text: str, quote: str, page_text: str, question: str | None = N
 
 # Coverage nouns a summary must not mention unless a verified claim still has them.
 _SUMMARY_MARKERS = (
-    ("hotel", ("hotel",)),
-    ("flight", ("flight", "roundtrip")),
-    ("conference pass", ("conference pass",)),
+    ("hotel", ("hotel", "lodging")),
+    ("flight", ("flight", "roundtrip", "airfare")),
+    ("conference pass", ("conference pass", "conference badge")),
 )
 
 

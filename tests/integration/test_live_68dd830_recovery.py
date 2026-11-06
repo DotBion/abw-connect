@@ -267,6 +267,7 @@ def test_fat_chunk_student_is_conditional_not_blanket(retriever, store):
     assert a.get("refused") is False, (a.get("dropped"), a.get("message"))
     assert re.search(r"student", joined)
     assert "21" in joined
+    assert "21" in (a.get("summary") or "")
     assert "do not specify" not in joined
     assert "cannot apply" not in joined
 
@@ -314,7 +315,11 @@ def test_registration_hits_top_up_to_program_benefits(retriever, store):
     joined = ((a.get("summary") or "") + " " + " ".join(c.get("quote") or "" for c in a.get("claims") or [])).lower()
     assert wrapped.calls >= 2
     assert a.get("refused") is False, (a.get("dropped"), a.get("message"))
-    assert "pass" in joined or "flight" in joined or "hotel" in joined
+    assert "pass" in joined
+    assert "flight" in joined or "airfare" in joined
+    assert "hotel" in joined
+    assert "re:play-only" not in joined
+    assert "can i still stay" not in joined
 
 
 def test_access_conflict_quotes_both_dates_from_fat_faq(retriever, store):

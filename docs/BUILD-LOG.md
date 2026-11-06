@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F15 code `9f554ba` (`9f554baa70b68d68fae54dd5a98c77e0cc36c009`) on PR #1, following live-failed F14 `68dd830` / pin `93e1249`. Live AWS **`68dd830` is blob-proven and NOT production-valid**. Packaging remains live-confirmed from `30d420e`. **F15 is mock-resolved only — not live validated.**
+**Current branch head at time of this note:** F16 on PR #1, following live F15 `9f554ba` (`9f554baa70b68d68fae54dd5a98c77e0cc36c009`; journal pin `78cf246` not deployed). Live AWS **`9f554ba` is blob-proven: venue 4/4, access strict 4/4, other 7/7; grant 13/16 + stress 5/10 — NOT production-valid**. **F16 is mock-resolved only — not live validated.**
 
 How to read status:
 
@@ -213,7 +213,50 @@ Do not treat a mock pass as production-valid under Nova variation.
 Random mock Nova variants (empty, list, pass-only, malformed JSON, by-when) exercise the **deterministic** post-verifier. They do not dictate the user-facing sentence.
 
 - **Verification:** `tests/integration/test_live_68dd830_recovery.py`, `tests/unit/test_doc_id.py`, plus existing pipeline siblings / venue / student / suite / flight-only. `pytest -q`: **143 passed**. evals: **25 passed**. Frontend tests: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
-- **Status:** Mock-resolved. Live `68dd830` **observed-fail**. F15 **pending live**. Not production-complete.
+- **Status:** Mock-resolved. Live `9f554ba` **observed:** venue/access/other pass; **grant still fail** (F16). Not production-complete.
+
+### F16 — Live `9f554ba` grant retrieve/selection; venue/access/other held
+
+- **Live identity:** exact code pin `9f554baa70b68d68fae54dd5a98c77e0cc36c009`. Journal `78cf246` is BUILD-LOG-only and was **not** deployed. Cold-first FAILURES/raw are authoritative; REPORT audit/generator-source sections may copy older diagnostics. Raw: `tests/fixtures/live_9f554ba/`. Generator stayed `llm:bedrock:amazon.nova-lite-v1:0`. Temperature 0; grant_14/16 returned valid JSON (not truncated calls).
+- **Live matrix:** grant **13/16**, venue **4/4**, access **strict 4/4** (independent Nov. 13 + November 14th quotes), other **7/7**. Stress generic grants regex **5/10**. `production_valid=False`.
+- **Keep:** dual-date access evidence, all venue paraphrases, elig age 21, hotel-room unspecified, France, prior. Do not weaken quote substring verify. Do not flood snippets or canned grant sentences.
+
+#### Cold-first grant (red)
+
+| Case | Live | Trace |
+| --- | --- | --- |
+| grant_11 **stable fail** | Summary: full conference pass + **re:Play-only add-on**. Claims: hotel **cancellation** policy; FAQ heading “Can I still stay…?”; registration pass required; re:Play add-on. **No Terms.** Passages: faqs-registration, faqs-hotels, alumni, faqs-about, know-before, abw-grant.md. Topic=`travel`. LLM grant-cover claims dropped; salvage bound FAQ units. Retry same cluster. | `_has_program_benefits` / `_best` mixed **across docs** (registration pass + hotels hotel, or pass+flight without hotel). Top-up query was synonym dump `pass flight hotel`, which Bedrock still ranks as FAQs. Question has **no ABW acronym**; marketing abw-grant.md “covers attendance” is not Program Benefits. Completeness treated hotel-only/pass+flight summaries as OK because “event” overlapped. |
+| grant_14 **volatile** | Hotel only. Flight quote paraphrased `…city of the Event Location` vs source `…city of the Event ("Event Location")` — **correctly** not a substring. Terms slices **#1,#2,#7–#9** (no benefits #4). Retry PASS F+H. | Missing-fact bind cannot invent a bullet that was never retrieved. Completeness `travel` did not synonym `flight`, so a later flight claim would not force the summary. |
+| grant_16 **volatile** | Pass+flight; hotel omitted from summary (`summary mentions hotel not present in any verified claim`). Terms #4–#6, #8–#9. Retry PASS P+F+H. | pass+flight counted as “has program benefits”, so no hotel top-up. |
+| stress 4/8/10 | `no_support` | Distinctive paraphrase tokens (`someone`, `receives`, `inclusions`, `outline`, `components`) not in Terms; ratio < 0.34. |
+| stress 3 | pass-only | Same selection hole as grant_16. |
+| stress 6 | scorer regex miss `conference badge` | Human: badge ≡ pass; airfare+lodging+badge is complete. Do not fail the product on that regex. |
+
+Students scorer `hard_yes_with_conditional`: summary “Yes, students can apply if they are preparing for a career in technology.” Claims include A (21) and B. Not a blanket yes, but age 21 was not in the **summary**. Elig names 21 + career/student + prior grant; “not affiliated with AWS” is a coarse gloss of E/F — do not fabricate a stricter categorical.
+
+#### Change (this F16 head)
+
+1. **Coverage intent** (cover/include/pay/package/… **and** grant/abw/builders/funding), including “the grant” + re:Invent without the ABW acronym. Not an exact-phrase special case.
+2. **Official same-doc benefit slots.** Registration pass + hotels-FAQ hotel is not Program Benefits. Generic coverage needs P+F+H in one official doc; scoped travel/lodging needs F+H only.
+3. **Provenance top-up query:** `All Builders Welcome Grant Program Benefits roundtrip` plus missing slots — not FAQ-matching synonym soup.
+4. **Splice prefers Terms/roundtrip** over faqs-* for coverage; topic forced to `grant`.
+5. **Salvage/fill skip** question headings, cancellation, re:Play-only, “required to attend” FAQ lines. After verify, drop those units from coverage answers.
+6. **Lexical support:** paraphrase-light tokens do not fail grant-coverage questions when Terms are present. Pizza still fails.
+7. **Summary gate:** emit only if in-scope slots present in the LLM summary (choose the covering rewrite candidate; still LLM text, no claim-join). Student/elig summaries must include 21 when claims have 21. `badge` ≡ `pass` for markers. Travel↔flight synonym so scoped travel questions treat a flight claim as in-scope.
+8. Verify still rejects paraphrased quotes. F15 access/venue/atomic/S3 remap kept.
+
+#### Green-after (mock only)
+
+| Live miss | Regression |
+| --- | --- |
+| grant_11 FAQ cluster / no ABW acronym | `_NoTermsFirstRetriever` + replay-FAQ nova; family of grant+re:Invent questions without “ABW”; no re:Play-only; P+F+H |
+| grant_14 paraphrased flight | hotel-only nova with `Event Location` quote; bind source roundtrip; scoped summary F+H |
+| grant_16 missing hotel | pass-only + fat Terms; hotel in claims and summary |
+| stress no_support | inclusions/outline/components/receives/badge paraphrases + random nova mix |
+| rewrite pass-only vs complete | two short_answer variants; covering candidate kept |
+
+- **Verification:** `tests/integration/test_live_9f554ba_grant.py`; lexical paraphrases in `tests/unit/test_support.py`. `pytest -q`: **148 passed**. evals: **25 passed**. Frontend: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
+- **Status:** Mock-resolved. Live `9f554ba` grant **observed-fail**. F16 **pending live**.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -329,6 +372,7 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | Venue buffer salvage (F14) | `test_venue_buffer_empty_llm_claims_bind_additional_time` |
 | FAQ November 14th quote (F14) | `test_clip_keeps_november_14_after_accessibility_service_list`; `test_accessibility_accommodation_submitted_keeps_both_dates` |
 | Live `68dd830` S3 ids / fat units / no-Terms-first (F15) | `tests/unit/test_doc_id.py`; `tests/integration/test_live_68dd830_recovery.py` (S3 wrap, fat eligibility/students, split benefits, registration top-up, access both-date quotes, venue no-agenda salvage, malformed/list/by-when novas) |
+| Live `9f554ba` grant FAQ cluster / slot completeness (F16) | `tests/integration/test_live_9f554ba_grant.py`; `test_natural_grant_paraphrases_are_supported` (inclusions/outline/components/badge) |
 | Summary question-echo (F14) | `test_summary_question_echo_accommodation_is_not_a_leak`; student leak still fails |
 | Students 21 + B, not invented yes/no (F14) | `test_student_claim_not_entailed_by_application_period_is_dropped` (21 + student; no “do not specify”) |
 | Grant coverage semantics (mock extractive claims) | eval `E2` in `evals/questions.json` |

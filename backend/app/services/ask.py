@@ -22,7 +22,7 @@ from .resolver import _DURATION_QUESTION, facts, resolve, slot_of
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
 from .textnorm import tokenize, topic_of
-from .index import EXPAND, STOP as INDEX_STOP
+from .index import EXPAND, STOP as INDEX_STOP, canonical_doc_id
 
 _STOP = {
     "the", "a", "an", "is", "are", "was", "be", "to", "of", "in", "on", "at", "for", "and",
@@ -33,6 +33,25 @@ _DOMAIN_STOP = {
     "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
+# Coverage paraphrases that rarely appear in Terms; do not fail lexical support on them.
+_PARAPHRASE_LIGHT = {
+    "someone", "somebody", "person", "people", "list", "outline", "tell", "summarize",
+    "break", "down", "components", "inclusions", "included", "receives", "receive",
+    "attendees", "attendee", "come", "comes", "which", "costs", "package",
+}
+_COVERAGE_VERBS = {
+    "cover", "covers", "coverage", "include", "includes", "included", "inclusions",
+    "benefits", "package", "pay", "pays", "expenses", "costs", "components", "outline",
+}
+_GRANT_ISH = {"grant", "grantee", "abw", "builders", "scholarship", "funding"}
+_QUESTION_UNIT = re.compile(
+    r"(?i)^\s*(can i|what |when |where |who |why |how |do i|does |are you|is there|will there).{0,120}\?\s*$"
+    r"|\?\s*$"
+)
+_COVERAGE_NOISE = re.compile(
+    r"(?i)cancellation polic|re:?play-only|add-on pass|required to attend re:invent|"
+    r"required when in the designated|campus hotel\?"
+)
 from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
 from .verify import (
     _focus_tokens,
@@ -57,6 +76,68 @@ OUTCOME_LABEL = {
 }
 
 
+def _grant_coverage_intent(question: str) -> bool:
+    """True for 'what does the grant cover' paraphrases, including missing ABW acronym."""
+    qtoks = set(tokenize(question or ""))
+    return bool(qtoks & _COVERAGE_VERBS) and bool(qtoks & _GRANT_ISH)
+
+
+def _slots_from_found(found: set[str]) -> set[str]:
+    slots: set[str] = set()
+    if found & {"pass", "ticket", "badge"}:
+        slots.add("pass")
+    if found & {"flight", "roundtrip", "airfare"}:
+        slots.add("flight")
+    if found & {"hotel", "lodging"}:
+        slots.add("hotel")
+    return slots
+
+
+def _needed_benefit_slots(question: str) -> set[str]:
+    """Generic coverage wants P+F+H; travel/lodging or flight+hotel stays scoped."""
+    if not _grant_coverage_intent(question):
+        return set()
+    qtoks = set(tokenize(question or ""))
+    named: set[str] = set()
+    if qtoks & {"flight", "airfare"} or (qtoks & {"travel"} and "lodging" in qtoks):
+        named.add("flight")
+    if qtoks & {"hotel", "lodging"}:
+        named.add("hotel")
+    if qtoks & {"pass", "badge", "ticket"}:
+        named.add("pass")
+    package = bool(qtoks & {"package", "benefits", "list", "inclusions", "components", "badge", "pass"})
+    if named == {"flight", "hotel"} and not package:
+        return named
+    if named == {"flight"} or named == {"hotel"}:
+        return named
+    return {"pass", "flight", "hotel"}
+
+
+def _best_official_slots(hits) -> set[str]:
+    """Benefit slots per official document (not pass from registration + hotel from hotels FAQ)."""
+    by_doc: dict[str, set[str]] = {}
+    for h in hits or []:
+        src = h.get("source_type") if isinstance(h, dict) else getattr(h, "source_type", "")
+        if src and src != "official":
+            continue
+        doc = canonical_doc_id(
+            (h.get("doc_id") if isinstance(h, dict) else getattr(h, "doc_id", "")) or ""
+        )
+        by_doc.setdefault(doc, set()).update(_slots_from_found(set(tokenize(_hit_text(h)))))
+    best: set[str] = set()
+    for slots in by_doc.values():
+        if len(slots) > len(best):
+            best = slots
+    return best
+
+
+def _is_program_benefit_unit(text: str) -> bool:
+    t = (text or "").strip()
+    if not t or _QUESTION_UNIT.search(t) or _COVERAGE_NOISE.search(t):
+        return False
+    return bool(_slots_from_found(set(tokenize(t))))
+
+
 def _lexical_support(question: str, hits) -> bool:
     """Require distinctive query tokens to appear in the top passages.
 
@@ -67,12 +148,7 @@ def _lexical_support(question: str, hits) -> bool:
     if not qtoks or not hits:
         return False
 
-    def _text(h) -> str:
-        if isinstance(h, dict):
-            return h.get("text") or ""
-        return getattr(h, "text", "") or ""
-
-    blob = " ".join(_text(h) for h in hits[:8])
+    blob = " ".join(_hit_text(h) for h in hits[:8])
     found = set(tokenize(blob))
 
     def present(tok: str) -> bool:
@@ -81,6 +157,10 @@ def _lexical_support(question: str, hits) -> bool:
         return any(e in found for e in EXPAND.get(tok, []))
 
     distinctive = [t for t in qtoks if t not in _DOMAIN_STOP]
+    if _grant_coverage_intent(question):
+        distinctive = [t for t in distinctive if t not in _PARAPHRASE_LIGHT]
+        if not distinctive:
+            return bool(_best_official_slots(hits) or found & {"builders", "welcome", "terms", "benefits"})
     if distinctive:
         hit = sum(1 for t in distinctive if present(t))
         return hit / len(distinctive) >= 0.34
@@ -277,23 +357,20 @@ def _hit_id(h) -> str:
     return str(getattr(h, "id", "") or "")
 
 
-def _has_program_benefits(found: set[str]) -> bool:
-    """True when retrieved text has the Terms cluster, not a registration-pass mention."""
-    return bool(
-        "roundtrip" in found
-        or ("flight" in found and "hotel" in found)
-        or ("pass" in found and "flight" in found)
-    )
-
-
 def _intent_need_tokens(question: str, chunks) -> set[str]:
     blob = " ".join(_hit_text(h) for h in chunks or [])
     found = set(tokenize(blob))
     qtoks = set(tokenize(question or ""))
     need: set[str] = set()
-    if qtoks & {"cover", "covers", "coverage", "include", "includes", "benefits", "package", "pay", "pays", "expenses"}:
-        if not _has_program_benefits(found):
-            need.update({"roundtrip", "flight", "hotel", "pass"})
+    missing = _needed_benefit_slots(question) - _best_official_slots(chunks)
+    if missing:
+        need.add("roundtrip")
+        if "pass" in missing:
+            need.update({"pass", "conference"})
+        if "flight" in missing:
+            need.update({"flight", "roundtrip"})
+        if "hotel" in missing:
+            need.add("hotel")
     if _DURATION_QUESTION.search(question or "") and "additional" not in found:
         need.update({"additional", "properties"})
     if slot_of(question or "") == "accessibility_request_deadline":
@@ -319,7 +396,22 @@ def _splice_intent_chunks(question: str, hits: list[dict], chosen: list[dict]) -
         return chosen
     have = {h.get("id") for h in chosen}
     extra: list[dict] = []
-    for h in hits or []:
+
+    def _coverage_rank(h) -> int:
+        doc = (h.get("doc_id") or "").lower()
+        text = _hit_text(h).lower()
+        if "abw-terms" in doc or "roundtrip" in text or "program benefits" in text:
+            return 0
+        if "abw-grant" in doc:
+            return 1
+        if "faqs-" in doc:
+            return 3
+        return 2
+
+    ranked_hits = list(hits or [])
+    if _grant_coverage_intent(question):
+        ranked_hits.sort(key=_coverage_rank)
+    for h in ranked_hits:
         hid = h.get("id")
         if hid in have:
             continue
@@ -371,10 +463,18 @@ def _top_up_hits(retriever, question: str, hits, event_year: int, include_alumni
     found = set(tokenize(blob))
     qtoks = set(tokenize(question or ""))
     extra = []
-    # Generic coverage: a registration FAQ "conference pass" / hotel-transfer is not Program Benefits.
-    if qtoks & {"cover", "covers", "coverage", "include", "includes", "benefits", "package", "pay", "pays", "expenses"}:
-        if not _has_program_benefits(found):
-            extra.extend(["pass", "flight", "hotel", "accommodations", "roundtrip"])
+    coverage_missing = _needed_benefit_slots(question) - _best_official_slots(hits)
+    if coverage_missing:
+        # Provenance query: FAQs match "pass"/"hotel"; Terms match Program Benefits + roundtrip.
+        extra.extend(
+            ["All", "Builders", "Welcome", "Grant", "Program", "Benefits", "roundtrip"]
+        )
+        if "pass" in coverage_missing:
+            extra.extend(["conference", "pass"])
+        if "flight" in coverage_missing:
+            extra.extend(["roundtrip", "flight"])
+        if "hotel" in coverage_missing:
+            extra.extend(["hotel", "accommodations"])
     # Getting-around "properties" is shuttle text, not the agenda buffer sentence (live venue_02).
     if _DURATION_QUESTION.search(question or "") and "additional" not in found:
         extra.extend(["additional", "time", "travel", "properties"])
@@ -500,6 +600,11 @@ def _question_want_facts(question: str) -> set[str]:
         want.add("21")
     if qtoks & {"eligible", "eligibility"}:
         want.update({"21", "student", "university", "previously", "employee"})
+    slot_toks = {"pass": "pass", "flight": "flight", "hotel": "hotel"}
+    for slot in _needed_benefit_slots(question):
+        want.add(slot_toks[slot])
+        if slot == "flight":
+            want.add("roundtrip")
     return want
 
 
@@ -529,6 +634,8 @@ def _fill_missing_fact_claims(question: str, claims: list, active: list, retriev
             if piece in have_quotes or any(h and (h in piece or piece in h) for h in have_quotes if h):
                 continue
             if re.search(r"#{2,}", piece) or llm_answer_is_dump(piece):
+                continue
+            if _grant_coverage_intent(question) and not _is_program_benefit_unit(piece):
                 continue
             utoks = set(tokenize(piece))
             hit = missing & utoks
@@ -587,6 +694,8 @@ def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
             if len(t) < 24 or len(t) > 400:
                 continue
             if re.search(r"#{2,}", t) or llm_answer_is_dump(t):
+                continue
+            if _grant_coverage_intent(question) and not _is_program_benefit_unit(t):
                 continue
             n = _overlap(question, t)
             if n <= 0:
@@ -761,6 +870,31 @@ def _collect_verified(raw, active, retriever, question: str | None = None):
     return claims, dropped
 
 
+def _coverage_slots_missing(question: str, summary: str, claims: list) -> list[str]:
+    need = _needed_benefit_slots(question)
+    if not need:
+        return []
+    claim_slots: set[str] = set()
+    for c in claims or []:
+        claim_slots |= _slots_from_found(
+            set(tokenize(f"{c.get('text') or ''} {c.get('quote') or ''}"))
+        )
+    have = _slots_from_found(set(tokenize(summary or "")))
+    return sorted((need & claim_slots) - have)
+
+
+def _age_21_required_missing(question: str, summary: str, claims: list) -> str | None:
+    qtoks = set(tokenize(question or ""))
+    if not (qtoks & {"student", "students", "eligible", "eligibility"}):
+        return None
+    blob = " ".join(f"{c.get('text') or ''} {c.get('quote') or ''}" for c in claims or [])
+    if "21" not in set(tokenize(blob)):
+        return None
+    if "21" in set(tokenize(summary or "")):
+        return None
+    return "at least 21 years of age"
+
+
 def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list) -> tuple[str | None, list[str]]:
     """Return (accepted summary, omitted-fact notes). Invention fails drop the candidate."""
     if not cand:
@@ -781,7 +915,25 @@ def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list
     if not okc:
         dropped.append(dict(text=cand, source="answer", quote="", reason=whyc))
         return None, omitted_claim_texts(question, cand, claims)
+    miss21 = _age_21_required_missing(question, cand, claims)
+    if miss21:
+        dropped.append(dict(text=cand, source="answer", quote="", reason="summary omits age 21 from verified criteria"))
+        return None, [miss21]
+    miss_slots = _coverage_slots_missing(question, cand, claims)
+    if miss_slots:
+        dropped.append(
+            dict(text=cand, source="answer", quote="", reason=f"summary omits in-scope benefits {miss_slots}")
+        )
+        return None, miss_slots
     return cand, []
+
+
+def _summary_slot_count(question: str, summary: str, claims: list) -> int:
+    need = _needed_benefit_slots(question)
+    if not need:
+        return 0
+    have = _slots_from_found(set(tokenize(summary or "")))
+    return len(need & have)
 
 
 def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: list, gen_error) -> str | None:
@@ -790,6 +942,8 @@ def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: lis
     if not callable(writer) or _timeout_error(gen_error):
         return None
     last_ok = None
+    best = None
+    best_n = -1
     omitted = None
     for _ in (1, 2):
         try:
@@ -798,16 +952,33 @@ def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: lis
             dropped.append(
                 dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
             )
-            return last_ok
+            return best or last_ok
         accepted, omitted = _accept_rewrite(cand, question, claims, dropped)
+        n = _summary_slot_count(question, accepted or cand or "", claims)
         if accepted:
-            return accepted
+            if n > best_n:
+                best, best_n = accepted, n
+            if not omitted:
+                return accepted
+            last_ok = accepted
+            continue
         if omitted:
-            # Completeness miss, not invention: keep as last resort so claims_exist is not blank.
             last_ok = cand
+            if n > best_n:
+                best, best_n = cand, n
             continue
         break
-    return last_ok
+    cand = best or last_ok
+    if cand and _needed_benefit_slots(question):
+        have = _slots_from_found(set(tokenize(cand)))
+        claim_slots: set[str] = set()
+        for c in claims or []:
+            claim_slots |= _slots_from_found(
+                set(tokenize(f"{c.get('text') or ''} {c.get('quote') or ''}"))
+            )
+        if (_needed_benefit_slots(question) & claim_slots) - have:
+            return None
+    return cand
 
 
 def _log_unanswered(store: Store, question: str, reason: str, event_year: int, conversation_id=None):
@@ -924,6 +1095,8 @@ def ask(
         return out
 
     topic, chunks = select_chunks(question, [dict(h) for h in hits])
+    if _grant_coverage_intent(question):
+        topic = "grant"
     chunks = _splice_intent_chunks(question, [dict(h) for h in hits], chunks)
     res = resolve(chunks, topic, question=question)
     active = [c for c in chunks if c["id"] not in res["suppressed"]]
@@ -994,6 +1167,16 @@ def ask(
                 claims.append(c)
                 seen_q.add(q)
     claims = _dedupe_same_date_claims(claims)
+    if _grant_coverage_intent(question) and claims:
+        keep = []
+        for c in claims:
+            blob = f"{c.get('text') or ''} {c.get('quote') or ''}"
+            if _is_program_benefit_unit(blob):
+                keep.append(c)
+            else:
+                dropped.append(dict(c, reason="not a program-benefit unit for this coverage question"))
+        if keep:
+            claims = keep
 
     # A sentence whose LLM claims all died must not be kept and re-checked
     # against unrelated salvage quotes (live student false-yes / suite negative).
@@ -1030,6 +1213,23 @@ def ask(
                     okc, whyc = summary_covers_question(question, summary, claims)
                     if not okc:
                         dropped.append(dict(text=summary, source="answer", quote="", reason=whyc))
+                        summary = None
+                    miss21 = _age_21_required_missing(question, summary or "", claims)
+                    if summary and miss21:
+                        dropped.append(
+                            dict(text=summary, source="answer", quote="", reason="summary omits age 21 from verified criteria")
+                        )
+                        summary = None
+                    miss_slots = _coverage_slots_missing(question, summary or "", claims) if summary else []
+                    if summary and miss_slots:
+                        dropped.append(
+                            dict(
+                                text=summary,
+                                source="answer",
+                                quote="",
+                                reason=f"summary omits in-scope benefits {miss_slots}",
+                            )
+                        )
                         summary = None
         if not summary and claims:
             summary = _rewrite_from_verified_claims(gen, question, claims, dropped, gen_error)
