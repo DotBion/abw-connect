@@ -1,6 +1,8 @@
 from pathlib import Path
 
 from app.services.verify import (
+    clip_quote_to_support,
+    expand_list_span,
     locate,
     summary_covers_question,
     verify,
@@ -389,3 +391,121 @@ def test_evidence_page_unions_retrieved_chunks_when_local_doc_missing():
         page,
     )
     assert ok, why
+
+
+def test_event_year_in_claim_is_allowed_when_page_has_the_year():
+    page = "re:Invent 2026\nNov. 30 – Dec. 4 | Las Vegas, NV"
+    ok, why, _ = verify(
+        "re:Invent 2026 is from Nov. 30 to Dec. 4.",
+        "Nov. 30 – Dec. 4 | Las Vegas, NV",
+        page,
+    )
+    assert ok, why
+
+
+def test_event_year_metadata_satisfies_year_token_when_doc_text_empty():
+    from app.services.ask import evidence_page
+
+    class EmptyDoc:
+        def document_text(self, doc_id):
+            return ""
+
+    page = evidence_page(
+        {
+            "doc_id": "know",
+            "text": "Nov. 30 – Dec. 4 | Las Vegas, NV",
+            "title": "Know before you go — re:Invent 2026",
+            "event_year": 2026,
+        },
+        [],
+        EmptyDoc(),
+    )
+    ok, why, _ = verify(
+        "re:Invent 2026 is from Nov. 30 to Dec. 4.",
+        "Nov. 30 – Dec. 4 | Las Vegas, NV",
+        page,
+    )
+    assert ok, why
+
+
+def test_year_not_on_the_page_is_still_dropped():
+    page = "Nov. 30 – Dec. 4 | Las Vegas, NV"
+    ok, why, _ = verify(
+        "re:Invent 2099 is from Nov. 30 to Dec. 4.",
+        "Nov. 30 – Dec. 4 | Las Vegas, NV",
+        page,
+    )
+    assert not ok
+    assert "2099" in why
+
+
+def test_nov13_claim_with_year_matches_quote_that_omits_year():
+    page = (
+        "Accessibility services at re:Invent 2026. "
+        "The deadline for all requests is Nov. 13, 2026. Requests received after this date cannot be guaranteed."
+    )
+    ok, why, _ = verify(
+        "The deadline for all requests is Nov. 13, 2026.",
+        "The deadline for all requests is Nov. 13",
+        page,
+    )
+    assert ok, why
+
+
+def test_students_are_not_entailed_by_application_period_sentence():
+    ok, why, _ = verify(
+        "Students can apply for the All Builders Welcome Grant.",
+        "Applications for the Program must be received during the Application Period of an Event",
+        TERMS_PAGE,
+    )
+    assert not ok
+
+
+def test_hotel_suite_negative_is_not_entailed_by_hotel_bullet():
+    ok, why, _ = verify(
+        "You cannot choose your own hotel room type or upgrade to a suite with the grant.",
+        "Hotel accommodations in Event Location during the Event",
+        TERMS_PAGE,
+    )
+    assert not ok
+
+
+def test_summary_does_not_keep_question_term_students_without_quote():
+    ok, why = verify_summary(
+        "Students can reapply for the All Builders Welcome Grant if not selected for a cohort.",
+        ["If you are not selected for a cohort of the Program, you may reapply as long as you are eligible"],
+        ["If you are not selected for a cohort of the Program, you may reapply as long as you are eligible"],
+        question="Can students apply for the All Builders Welcome Grant?",
+    )
+    assert not ok
+    assert "student" in why.lower()
+
+
+def test_eligibility_d_quote_expands_to_earlier_list_items():
+    from app.services.verify import align_quote
+
+    quote = (
+        "D. you have not previously accepted a grant to the Event you are applying for "
+        "(e.g., from the We Power Tech or All Builders Welcome programs);"
+    )
+    snapped, span = align_quote(quote, TERMS_PAGE)
+    assert snapped
+    assert "21 years of age" in snapped
+    assert "university student" in snapped or "first 5 years" in snapped
+    assert "Limitation of Liability" not in snapped
+
+
+def test_clip_quote_drops_heading_dump_to_supporting_sentence():
+    dump = (
+        "Contact customer support (awsreinvent-support@amazon.com) to coordinate. "
+        "The deadline for all requests is Nov. 13, 2026. Requests received after this date cannot be guaranteed. "
+        "#### CART (Communication Access Realtime Translation) CART services are available by request. "
+        "#### Accessible transportation Accessible transportation across the re:Invent campus will be available."
+    )
+    clipped = clip_quote_to_support(
+        "The deadline for all requests is Nov. 13, 2026.",
+        dump,
+    )
+    assert "Nov. 13" in clipped
+    assert "####" not in clipped
+    assert len(clipped) < 400

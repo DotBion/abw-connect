@@ -124,3 +124,20 @@ def test_unslotted_agenda_dates_are_not_a_contradiction():
 def test_accessibility_deadline_still_conflicts_next_to_agenda_dates():
     res = resolve([FAQ, A11Y, AGENDA], "accessibility", question="When is the deadline to request accessibility accommodations?")
     assert res["outcome"] == "unresolved_contradiction"
+
+
+def test_venue_paraphrases_do_not_inherit_accessibility_deadline_conflict():
+    travel = dict(
+        KNOW,
+        id="travel-app",
+        doc_id="official/2026/faqs-at-conference",
+        text="On-site, use interactive maps and turn-by-turn wayfinding to get between venues.",
+    )
+    for q in (
+        "When moving between conference venues, what buffer does the guidance recommend?",
+        "What do the re:Invent travel instructions say about getting from one venue to another?",
+        "How should I plan transportation between re:Invent properties?",
+    ):
+        res = resolve([FAQ, A11Y, travel], "travel", question=q)
+        assert res["outcome"] != "unresolved_contradiction", q
+        assert not any(p.get("outcome") == "unresolved_contradiction" for p in res["pairs"]), q

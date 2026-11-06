@@ -74,5 +74,24 @@
     "question": "Who gets the 50% AWS Certification exam voucher?",
     "expect": "answer",
     "must_match": ["50%"]
+  },
+  {
+    "id": "E13-venue-paraphrase",
+    "question": "What do the re:Invent travel instructions say about getting from one venue to another?",
+    "expect": "answer",
+    "must_match": ["venue|propert|wayfind|travel|map|shuttle|minute|allow"],
+    "must_not_match_official": ["November 14"]
+  },
+  {
+    "id": "E14-event-year-dates",
+    "question": "When is re:Invent 2026?",
+    "expect": "answer",
+    "must_match": ["Nov", "30"]
+  },
+  {
+    "id": "E15-who-eligible",
+    "question": "Who is eligible for the All Builders Welcome Grant?",
+    "expect": "answer",
+    "must_match": ["21", "student|career"]
   }
 ]

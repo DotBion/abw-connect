@@ -212,8 +212,11 @@ def parse_llm_json(raw: str, truncated: bool = False):
         how = "repaired"
         if not isinstance(data, dict) or not isinstance(data.get("claims"), list):
             raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})")
-        cut = truncated or not body.rstrip().endswith("}")
-        if cut and data["claims"]:
+        last = data["claims"][-1] if data["claims"] else None
+        incomplete_last = isinstance(last, dict) and not (
+            (last.get("text") or last.get("quote")) and (last.get("source") or last.get("quote"))
+        )
+        if (truncated or incomplete_last) and incomplete_last:
             data["claims"] = data["claims"][:-1]
     if not isinstance(data.get("claims"), list):
         raise LLMOutputError("reply has no claims list")

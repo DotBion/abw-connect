@@ -241,7 +241,13 @@ def resolve(chunks: list[dict], topic: str | None, question: str | None = None) 
             if not clash:
                 continue
             native_a, native_b = native_slots[i], native_slots[j]
+            qslot = slot_of(question or "") if question else None
             if _date_only_clash(clash):
+                # A question about travel/wayfinding must not be answered by an
+                # unrelated deadline clash. No question (unit tests) keeps prior rules.
+                if question:
+                    if not qslot or (qslot != native_a and qslot != native_b):
+                        continue
                 same_deadline = bool(
                     native_a
                     and native_b

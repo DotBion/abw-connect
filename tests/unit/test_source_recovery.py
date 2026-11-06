@@ -108,6 +108,41 @@ def test_parse_llm_json_normalizes_nested_source_object():
     assert "conference pass" in data["claims"][0]["quote"]
 
 
+def test_parse_llm_json_repair_does_not_drop_complete_last_claim():
+    """Live grant-02/05/17: repaired JSON must not drop a complete hotel claim."""
+    trailing = (
+        '{"answer":"The grant covers a full conference pass, roundtrip flight, and hotel accommodations.",'
+        '"claims":['
+        '{"text":"The grant covers a full conference pass.","source":"P1.U0",'
+        '"quote":"A full conference pass to the Event you applied for"},'
+        '{"text":"The grant covers roundtrip flight.","source":"P1.U0",'
+        '"quote":"Roundtrip flight between an airport near the event"},'
+        '{"text":"The grant covers hotel accommodations.","source":"P1.U0",'
+        '"quote":"Hotel accommodations in Event Location during the Event"}'
+        "]} trailing tokens from a truncated decode"
+    )
+    data, how = parse_llm_json(trailing)
+    assert how in {"json", "repaired"}
+    assert len(data["claims"]) == 3
+    assert "hotel" in data["claims"][-1]["quote"].lower()
+
+    truncated = (
+        '{"answer":"The grant covers a full conference pass, roundtrip flight, and hotel accommodations.",'
+        '"claims":['
+        '{"text":"The grant covers a full conference pass.","source":"P1.U0",'
+        '"quote":"A full conference pass to the Event you applied for"},'
+        '{"text":"The grant covers roundtrip flight.","source":"P1.U0",'
+        '"quote":"Roundtrip flight between an airport near the event"},'
+        '{"text":"The grant covers hotel accommodations.","source":"P1.U0",'
+        '"quote":"Hotel accommodations in Event Location during the Event"}'
+        "]"
+    )
+    data, how = parse_llm_json(truncated)
+    assert how == "repaired"
+    assert len(data["claims"]) == 3
+    assert "hotel" in data["claims"][-1]["quote"].lower()
+
+
 def test_parse_llm_json_repair_path_recovers_python_repr_claims():
     raw = (
         "{'answer': 'The grant covers a conference pass.', 'claims': ["

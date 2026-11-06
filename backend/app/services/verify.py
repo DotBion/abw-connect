@@ -41,6 +41,24 @@ _LABEL_TOKS = {
 }
 
 
+_YEAR_RE = re.compile(r"\b((?:19|20)\d{2})\b")
+_NEG_RE = re.compile(r"\b(?:cannot|can't|can’t|never|not|no)\b", re.I)
+MAX_EVIDENCE_CHARS = 480
+MAX_LIST_CHARS = 900
+_ABBREV_END = re.compile(
+    r"(?:Nov|Dec|Oct|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Mr|Ms|Dr|vs|e\.g|i\.e)\.$",
+    re.I,
+)
+
+
+def _years(s: str) -> set[str]:
+    return set(_YEAR_RE.findall(s or ""))
+
+
+def _is_year(tok: str) -> bool:
+    return bool(re.fullmatch(r"(?:19|20)\d{2}", tok or ""))
+
+
 def _numbers(s: str) -> set[str]:
     s = squash(s)
     out: set[str] = set()
@@ -111,6 +129,7 @@ _CLAIM_LIGHT = INDEX_STOP | {
     "cover", "including", "include", "includes", "included", "receive", "following",
     "benefits", "benefit", "package", "all", "builders", "welcome", "official",
     "terms", "applicant", "selected",
+    "reinvent", "invent", "vegas", "nevada", "las", "re",
 }
 
 # Same-fact paraphrases (airfare/flight), not retrieval expansions (cover→hotel).
@@ -127,9 +146,19 @@ _SYNONYM = {
     "venues": ["properties", "venue"],
     "properties": ["venues", "venue"],
     "venue": ["venues", "properties"],
+    "apply": ["applications", "application"],
+    "applications": ["apply", "application"],
+    "application": ["apply", "applications"],
+    "nov": ["november"],
+    "november": ["nov"],
+    "dec": ["december"],
+    "december": ["dec"],
 }
 
-_BULLET_CONT = re.compile(r'\s*["\')]*\s*:?\s*(?:;|,|and)?\s*(?:[\-•*]|\d+\.)\s+[^\n]+')
+_BULLET_CONT = re.compile(
+    r'\s*["\')]*\s*:?\s*(?:;|,|and)?\s*(?:[\-•*]|\d+\.|[A-I]\.)\s+[^\n]+'
+)
+_LIST_LINE = re.compile(r"[ \t]*(?:[\-•*]|[A-I]\.|\d+\.)[ \t]+\S[^\n]*")
 
 
 def _find_seq(needle: list[str], page_toks: list[tuple[str, int, int]]) -> tuple[int, int] | None:
@@ -216,31 +245,80 @@ def locate(quote: str, page_text: str) -> tuple[int, int] | None:
     return _find_seq(q, page_toks)
 
 
-def expand_list_span(page_text: str, span: tuple[int, int]) -> tuple[int, int]:
-    """If the match is a list header or bullet, include following sibling bullets only.
+def expand_to_containing_line(page_text: str, span: tuple[int, int]) -> tuple[int, int]:
+    """If the match is a short fragment, take the source line it sits on.
 
-    Does not walk into the next legal paragraph. Caps length so Terms dumps stay out.
+    Defined-term snippets such as the city of the Event ("Event Location") are
+    not themselves the fact; the bullet that contains them is.
     """
     start, end = span
-    if not page_text or end >= len(page_text):
+    if not page_text or end <= start or (end - start) >= 120:
+        return span
+    nl_b = page_text.rfind("\n", 0, start)
+    line_start = 0 if nl_b < 0 else nl_b + 1
+    nl_a = page_text.find("\n", end)
+    line_end = len(page_text) if nl_a < 0 else nl_a
+    line = page_text[line_start:line_end].strip()
+    if line.startswith("#") or len(line) < 20 or len(line) > 500:
+        return span
+    return (line_start, line_end)
+
+
+def expand_list_span(page_text: str, span: tuple[int, int]) -> tuple[int, int]:
+    """If the match is a list header or item, include sibling list items only.
+
+    Walks backward first (so criterion D still captures A–C), then forward
+    through bullets / A. B. C. items. Does not walk into the next legal
+    paragraph. Caps length so Terms dumps stay out.
+    """
+    start, end = span
+    if not page_text:
         return span
     head = page_text[start:end]
-    looks_list = (
-        head.rstrip().endswith((":", ";", ","))
+    first = (head.split("\n") or [""])[0].strip()
+    looks_header = (
+        head.rstrip().endswith(":")
         or "following" in head.lower()
-        or bool(re.search(r"[\-•*]\s+\S", head))
+        or "criteria" in head.lower()
     )
-    if not looks_list:
+    looks_lettered = bool(re.match(r"[A-I]\.\s+\S", first) or re.search(r"\b[A-I]\.\s+\S", head[:24]))
+    if not (looks_header or looks_lettered):
         return span
-    i = end
+
+    def _prev_line(s: int) -> tuple[int, str]:
+        j = s
+        while j > 0 and page_text[j - 1] in " \t\n":
+            j -= 1
+        nl = page_text.rfind("\n", 0, j)
+        line_start = 0 if nl < 0 else nl + 1
+        return line_start, page_text[line_start:j].strip()
+
+    s = start
+    while s > 0 and (end - s) < MAX_LIST_CHARS:
+        line_start, stripped = _prev_line(s)
+        if line_start >= s:
+            break
+        intro = (
+            stripped.endswith(":")
+            and len(stripped) < 120
+            and ("following" in stripped.lower() or "criteria" in stripped.lower())
+        )
+        if _LIST_LINE.match(stripped) or intro:
+            s = line_start
+            if intro:
+                break
+            continue
+        break
+    i = min(end, len(page_text))
     while i < len(page_text):
         m = _BULLET_CONT.match(page_text, i)
         if not m:
             break
-        if (m.end() - start) > 800:
+        if (m.end() - s) > MAX_LIST_CHARS:
             break
         i = m.end()
-    return (start, i) if i > end else span
+    end = i if i > end else end
+    return (s, end)
 
 
 def align_quote(quote: str, page_text: str) -> tuple[str | None, tuple[int, int] | None]:
@@ -248,6 +326,7 @@ def align_quote(quote: str, page_text: str) -> tuple[str | None, tuple[int, int]
     span = locate(quote, page_text)
     if span is None:
         return None, None
+    span = expand_to_containing_line(page_text, span)
     span = expand_list_span(page_text, span)
     return page_text[span[0] : span[1]], span
 
@@ -260,6 +339,82 @@ def _distinctive_claim_toks(text: str) -> set[str]:
     }
 
 
+def _expanded_toks(toks: set[str]) -> set[str]:
+    out = set(toks)
+    for t in toks:
+        out.update(_SYNONYM.get(t, []))
+    return out
+
+
+def _has_negation(text: str) -> bool:
+    return bool(_NEG_RE.search(text or ""))
+
+
+def _split_sentences(text: str) -> list[str]:
+    """Split on sentence boundaries without cutting month abbreviations (Nov. 13)."""
+    parts: list[str] = []
+    buf: list[str] = []
+    i = 0
+    n = len(text or "")
+    while i < n:
+        buf.append(text[i])
+        if text[i] in ".!?" and (i + 1 >= n or text[i + 1].isspace()):
+            frag = "".join(buf).strip()
+            if frag and not _ABBREV_END.search(frag):
+                j = i + 1
+                while j < n and text[j].isspace():
+                    j += 1
+                if j >= n or text[j].isupper() or text[j] in "#-•*":
+                    parts.append(frag)
+                    buf = []
+        i += 1
+    rest = "".join(buf).strip()
+    if rest:
+        parts.append(rest)
+    return parts
+
+
+def _looks_structured_list(quote: str) -> bool:
+    if re.search(r"#{2,}", quote or ""):
+        return False
+    lines = [ln.strip() for ln in (quote or "").splitlines() if ln.strip()]
+    if len(lines) >= 2:
+        listish = sum(1 for ln in lines if _LIST_LINE.match(ln) or ln.endswith(":"))
+        return listish >= 2
+    return bool(re.search(r"\b[A-I]\.\s+\S.+\b[B-I]\.\s+\S", quote or "", re.S))
+
+
+def clip_quote_to_support(claim_text: str, quote: str) -> str:
+    """Prefer the supporting sentence or list passage over a whole-chunk dump."""
+    if not quote:
+        return quote
+    dump = bool(re.search(r"#{2,}", quote))
+    keep_list = _looks_structured_list(quote)
+    if not dump and keep_list:
+        if len(quote) <= MAX_LIST_CHARS:
+            return quote
+        cut = quote[:MAX_LIST_CHARS]
+        nl = cut.rfind("\n")
+        return cut[:nl] if nl > 80 else cut
+    if not dump and len(quote) <= MAX_EVIDENCE_CHARS:
+        return quote
+    parts: list[str] = []
+    for block in re.split(r"(?:\n+|#{2,4}\s+)", quote):
+        parts.extend(_split_sentences(block))
+    parts = [p.strip() for p in parts if p and p.strip()]
+    need = _expanded_toks(_distinctive_claim_toks(claim_text)) | _numbers(claim_text)
+    best, best_n = quote[:MAX_EVIDENCE_CHARS], -1
+    for p in parts:
+        if len(p) < 12:
+            continue
+        piece = p if len(p) <= MAX_EVIDENCE_CHARS else p[:MAX_EVIDENCE_CHARS]
+        have = _expanded_toks({t[0] for t in content_tokens(piece)}) | _numbers(piece)
+        n = len(need & have)
+        if n > best_n:
+            best, best_n = piece, n
+    return best
+
+
 def verify(claim_text: str, quote: str, page_text: str):
     """Return (ok, reason, span). On success, span is in page_text coordinates."""
     if not quote or not page_text:
@@ -269,8 +424,12 @@ def verify(claim_text: str, quote: str, page_text: str):
         return False, "quote is not a substring of the stored source text", None
     q_nums, c_nums = _numbers(snapped), _numbers(claim_text)
     missing = c_nums - q_nums
-    if missing:
-        return False, f"claim states count(s) {sorted(missing)} not in the quoted span", span
+    year_miss = {n for n in missing if _is_year(n)}
+    other_miss = missing - year_miss
+    if year_miss - (_years(snapped) | _years(page_text)):
+        other_miss |= year_miss - (_years(snapped) | _years(page_text))
+    if other_miss:
+        return False, f"claim states count(s) {sorted(other_miss)} not in the quoted span", span
     q_per = _periods(snapped)
     for p in _periods(claim_text):
         allowed = PERIODS.get(p, [p])
@@ -280,10 +439,18 @@ def verify(claim_text: str, quote: str, page_text: str):
                 f"claim uses period '{p}' but the quoted span says {sorted(q_per) or 'no period'}",
                 span,
             )
+    if _has_negation(claim_text) and not _has_negation(snapped):
+        return False, "claim negation is not in the quoted span", span
     need = _distinctive_claim_toks(claim_text)
-    have = {t[0] for t in content_tokens(snapped)}
-    if need and not (need & have):
-        return False, "claim wording is not supported by the quoted span", span
+    have = _expanded_toks({t[0] for t in content_tokens(snapped)})
+    if need:
+        hit = {t for t in need if t in have or any(e in have for e in _SYNONYM.get(t, []))}
+        if not hit:
+            return False, "claim wording is not supported by the quoted span", span
+        core = {t for t in need if len(t) >= 6}
+        missing_core = [t for t in core if t not in hit]
+        if missing_core:
+            return False, "claim is not entailed by the quoted span", span
     return True, "ok", span
 
 
@@ -295,26 +462,50 @@ _SUMMARY_MARKERS = (
 )
 
 
-def verify_summary(summary: str, quotes: list[str], claim_texts: list[str] | None = None):
+def verify_summary(
+    summary: str,
+    quotes: list[str],
+    claim_texts: list[str] | None = None,
+    question: str | None = None,
+):
     """The direct-answer summary may only use facts from verified claims."""
     if not summary:
         return False, "empty summary"
     if not quotes and not claim_texts:
         return False, "no verified claims to support the summary"
     q_nums = set().union(*(_numbers(q) for q in quotes)) if quotes else set()
+    blob_texts = [*(quotes or []), *(claim_texts or [])]
+    have_years = set().union(*(_years(t) for t in blob_texts)) if blob_texts else set()
     missing = _numbers(summary) - q_nums
-    if missing:
-        return False, f"summary states count(s) {sorted(missing)} not in any verified claim"
+    year_miss = {n for n in missing if _is_year(n)} - have_years - q_nums
+    other = {n for n in missing if not _is_year(n)}
+    if other or year_miss:
+        return False, f"summary states count(s) {sorted(other | year_miss)} not in any verified claim"
     q_per = set().union(*(_periods(q) for q in quotes)) if quotes else set()
     for p in _periods(summary):
         allowed = PERIODS.get(p, [p])
         if not any(a in q_per for a in allowed):
             return False, f"summary uses period '{p}' not in any verified claim ({sorted(q_per) or 'none'})"
-    blob = " ".join([*(quotes or []), *(claim_texts or [])]).lower()
+    blob = " ".join(blob_texts).lower()
     s = summary.lower()
     for label, needles in _SUMMARY_MARKERS:
         if any(n in s for n in needles) and not any(n in blob for n in needles):
             return False, f"summary mentions {label} not present in any verified claim"
+    if _has_negation(summary) and not any(_has_negation(t) for t in blob_texts):
+        return False, "summary negation is not in any verified claim"
+    if question:
+        blob_toks = _expanded_toks(_distinctive_claim_toks(" ".join(blob_texts)))
+        leaked = []
+        for tok in _distinctive_claim_toks(summary):
+            if len(tok) < 6:
+                continue
+            if tok not in _distinctive_claim_toks(question):
+                continue
+            if tok in blob_toks or any(e in blob_toks for e in _SYNONYM.get(tok, [])):
+                continue
+            leaked.append(tok)
+        if leaked:
+            return False, f"summary uses question terms {leaked} not in verified claims"
     return True, "ok"
 
 

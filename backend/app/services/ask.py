@@ -4,6 +4,7 @@ History is never evidence. Alumni experience never overrides official guidance.
 """
 from __future__ import annotations
 
+import re
 import time
 from typing import Any
 
@@ -26,7 +27,15 @@ _DOMAIN_STOP = {
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
 from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
-from .verify import align_quote, omitted_claim_texts, summary_covers_question, verify, verify_summary
+from .verify import (
+    align_quote,
+    clip_quote_to_support,
+    locate,
+    omitted_claim_texts,
+    summary_covers_question,
+    verify,
+    verify_summary,
+)
 
 OUTCOME_LABEL = {
     "compatible": "Compatible",
@@ -163,6 +172,11 @@ def evidence_page(chunk: dict, active: list[dict] | None, retriever) -> str:
             add(retriever.document_text(doc_id))
         except Exception:
             pass
+    add(chunk.get("title"))
+    add(chunk.get("section"))
+    year = chunk.get("event_year")
+    if year:
+        add(str(year))
     add(chunk.get("text"))
     for other in active or []:
         if other.get("doc_id") == doc_id:
@@ -215,16 +229,23 @@ def _collect_verified(raw, active, retriever):
             pages[key] = evidence_page(c, active, retriever)
         page = pages[key]
         quote = cl.get("quote") or ""
-        snapped, _span = align_quote(quote, page)
-        if snapped:
-            quote = snapped
-        ok, why, span = verify(cl.get("text") or "", quote, page)
+        text = cl.get("text") or ""
+        ok, why, span = verify(text, quote, page)
         if ok:
+            aligned = page[span[0] : span[1]] if span else quote
+            published = clip_quote_to_support(text, aligned)
+            loc = locate(published, page)
+            if loc:
+                published = page[loc[0] : loc[1]]
+                span = loc
+            dumpish = bool(re.search(r"#{2,}", text)) or (
+                len(text) > 600 and text[:80].strip() == (quote or aligned)[:80].strip()
+            )
             citation = _cite(c, span)
             claims.append(
                 dict(
-                    text=cl.get("text") or "",
-                    quote=quote,
+                    text=published if dumpish else text,
+                    quote=published,
                     citation=citation,
                     citations=[citation],
                     role="answer",
@@ -247,6 +268,7 @@ def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list
         cand,
         [cl["quote"] for cl in claims],
         [cl["text"] for cl in claims],
+        question=question,
     )
     if not ok:
         dropped.append(dict(text=cand, source="answer", quote="", reason=why))
@@ -447,7 +469,25 @@ def ask(
                 )
                 if already:
                     continue
-                raw.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="resolver"))
+                date_targets = needed or [f for f in facts(t) if f and f[0] == "date"]
+                snippet = t
+                for fact in date_targets:
+                    hit = phrase_for_date_fact(t, fact)
+                    if hit:
+                        snippet = clip_quote_to_support(hit, t)
+                        break
+                else:
+                    snippet = clip_quote_to_support(t[:200], t)
+                if len(snippet) > 600:
+                    snippet = snippet[:480]
+                raw.append(
+                    dict(
+                        text=snippet,
+                        source=f"P{pi + 1}.U{ui}",
+                        quote=snippet,
+                        added_by="resolver",
+                    )
+                )
 
     claims, dropped = _collect_verified(raw, active, retriever)
 
@@ -475,6 +515,7 @@ def ask(
                     summary,
                     [cl["quote"] for cl in claims],
                     [cl["text"] for cl in claims],
+                    question=question,
                 )
                 if not ok:
                     dropped.append(dict(text=summary, source="answer", quote="", reason=why))

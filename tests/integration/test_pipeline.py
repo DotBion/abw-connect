@@ -950,6 +950,163 @@ def test_live_ad4808_fixture_quotes_now_verify():
     assert "Roundtrip flight" in terms[span[0] : span[1]]
 
 
+class _EventDatesNova:
+    name = "fake-nova-dates"
+
+    def complete(self, system, user, **k):
+        m = re.search(
+            r"\[(P\d+\.U\d+)\][^\[]{0,80}(Nov\.?\s*30[^\n\[]{0,60}Dec\.?\s*4[^\n\[]{0,40})",
+            user,
+            re.I,
+        )
+        assert m, user[:800]
+        quote = re.sub(r"\s+", " ", m.group(2)).strip(" .;:")
+        return json.dumps(
+            {
+                "answer": "re:Invent 2026 is from Nov. 30 to Dec. 4.",
+                "claims": [
+                    {
+                        "text": "re:Invent 2026 is from Nov. 30 to Dec. 4.",
+                        "source": m.group(1),
+                        "quote": quote,
+                    }
+                ],
+            }
+        )
+
+
+def test_when_is_reinvent_does_not_refuse_on_year_token(retriever, store):
+    a = ask(
+        "When is re:Invent 2026?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_EventDatesNova()),
+    )
+    assert a.get("refused") is False, (a.get("dropped"), a.get("refusal"))
+    summary = a.get("summary") or ""
+    assert re.search(r"Nov\.?\s*30", summary, re.I)
+    assert re.search(r"Dec\.?\s*4", summary, re.I)
+    assert a.get("outcome_key") != "unresolved_contradiction"
+
+
+def test_venue_paraphrases_are_not_accessibility_conflicts(retriever, store):
+    for q in (
+        "When moving between conference venues, what buffer does the guidance recommend?",
+        "What do the re:Invent travel instructions say about getting from one venue to another?",
+        "How should I plan transportation between re:Invent properties?",
+    ):
+        a = ask(q, PROFILE_GRANTEE_2026, mode="extractive", retriever=retriever, store=store)
+        assert a.get("outcome_key") != "unresolved_contradiction", q
+        lead = a.get("summary") or ""
+        assert "November 14" not in lead
+        assert not re.search(r"Nov\.?\s*13", lead)
+        blob = " ".join((c.get("text") or "") + " " + (c.get("quote") or "") for c in a.get("claims") or [])
+        assert "####" not in blob
+        for c in a.get("claims") or []:
+            assert len(c.get("quote") or "") < 600
+            assert "####" not in (c.get("quote") or "")
+
+
+def test_accessibility_deadline_still_leads_with_both_dates(retriever, store):
+    a = ask(
+        "When is the deadline to request accessibility accommodations?",
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    assert a.get("outcome_key") == "unresolved_contradiction"
+    lead = a.get("summary") or ""
+    assert "13" in lead and "14" in lead
+    blob = " ".join((c.get("quote") or "") for c in a.get("claims") or [])
+    assert "13" in blob
+    assert re.search(r"14", blob)
+    assert "November 14" in blob or "14th" in blob
+    assert "####" not in blob
+    assert all(len((c.get("quote") or "")) < 600 for c in a.get("claims") or [])
+    assert any((c.get("citation") or {}).get("evidence_span") for c in a.get("claims") or [])
+
+
+class _StudentWrongQuoteNova:
+    name = "fake-nova-student"
+
+    def complete(self, system, user, **k):
+        return json.dumps(
+            {
+                "answer": "Students can apply for the All Builders Welcome Grant.",
+                "claims": [
+                    {
+                        "text": "Students can apply for the All Builders Welcome Grant.",
+                        "source": "P1.U0",
+                        "quote": "Applications for the Program must be received during the Application Period of an Event",
+                    }
+                ],
+            }
+        )
+
+
+def test_student_claim_not_entailed_by_application_period_is_dropped(retriever, store):
+    a = ask(
+        "Can students apply for the All Builders Welcome Grant?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_StudentWrongQuoteNova()),
+    )
+    blob = " ".join((c.get("text") or "") + " " + (c.get("quote") or "") for c in a.get("claims") or [])
+    summary = a.get("summary") or ""
+    assert "Students can apply for the All Builders Welcome Grant." not in (summary + blob)
+    assert "Limitation of Liability" not in summary
+
+
+class _HotelSuiteNova:
+    name = "fake-nova-suite"
+
+    def complete(self, system, user, **k):
+        return json.dumps(
+            {
+                "answer": "You cannot choose your own hotel room type or upgrade to a suite with the grant.",
+                "claims": [
+                    {
+                        "text": "You cannot choose your own hotel room type or upgrade to a suite with the grant.",
+                        "source": "P1.U0",
+                        "quote": "Hotel accommodations in Event Location during the Event",
+                    }
+                ],
+            }
+        )
+
+
+def test_hotel_suite_unsupported_negative_is_not_published(retriever, store):
+    a = ask(
+        "Can I choose my own hotel room type or upgrade to a suite with the grant?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_HotelSuiteNova()),
+    )
+    summary = a.get("summary") or ""
+    assert "suite" not in summary.lower()
+    assert "cannot choose" not in summary.lower()
+    blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
+    assert "suite" not in blob.lower()
+
+
+def test_who_is_eligible_surfaces_more_than_criterion_d(retriever, store):
+    a = ask(
+        "Who is eligible for the All Builders Welcome Grant?",
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    blob = " ".join((c.get("text") or "") + " " + (c.get("quote") or "") for c in a.get("claims") or [])
+    assert re.search(r"21", blob)
+    assert re.search(r"student|career", blob, re.I)
+    assert "Limitation of Liability" not in blob
+
+
 def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):
     a = ask(
         "What's the best pizza topping?",
