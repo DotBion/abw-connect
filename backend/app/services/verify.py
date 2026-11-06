@@ -130,6 +130,8 @@ _CLAIM_LIGHT = INDEX_STOP | {
     "benefits", "benefit", "package", "all", "builders", "welcome", "official",
     "terms", "applicant", "selected",
     "reinvent", "invent", "vegas", "nevada", "las", "re",
+    "attendees", "attendee", "coverage", "summarize", "provide", "provides",
+    "expenses", "expense", "listed", "tell",
 }
 
 # Same-fact paraphrases (airfare/flight), not retrieval expansions (cover→hotel).
@@ -155,6 +157,13 @@ _SYNONYM = {
     "december": ["dec"],
     "student": ["students"],
     "students": ["student"],
+}
+
+# Claim tokens that must appear in the quote even if they were also in the question.
+_FACTISH = {
+    "hotel", "lodging", "accommodations", "flight", "roundtrip", "airfare",
+    "student", "students", "suite", "deadline", "eligible", "eligibility",
+    "pass", "conference", "night", "miles", "cannot",
 }
 
 _BULLET_CONT = re.compile(
@@ -393,9 +402,10 @@ def clip_quote_to_support(claim_text: str, quote: str) -> str:
     dump = bool(re.search(r"#{2,}", quote))
     keep_list = _looks_structured_list(quote)
     if not dump and keep_list:
-        if len(quote) <= MAX_LIST_CHARS:
+        cap = min(MAX_LIST_CHARS, 600)
+        if len(quote) <= cap:
             return quote
-        cut = quote[:MAX_LIST_CHARS]
+        cut = quote[:cap]
         nl = cut.rfind("\n")
         return cut[:nl] if nl > 80 else cut
     if not dump and len(quote) <= MAX_EVIDENCE_CHARS:
@@ -417,8 +427,13 @@ def clip_quote_to_support(claim_text: str, quote: str) -> str:
     return best
 
 
-def verify(claim_text: str, quote: str, page_text: str):
-    """Return (ok, reason, span). On success, span is in page_text coordinates."""
+def verify(claim_text: str, quote: str, page_text: str, question: str | None = None):
+    """Return (ok, reason, span). On success, span is in page_text coordinates.
+
+    Core tokens that are only the user's question wording (attendees, summarize)
+    may be absent from the quote. Source facts (hotel, flight, student, suite,
+    negation, numbers) still have to appear in the span.
+    """
     if not quote or not page_text:
         return False, "missing quote or page", None
     snapped, span = align_quote(quote, page_text)
@@ -445,12 +460,18 @@ def verify(claim_text: str, quote: str, page_text: str):
         return False, "claim negation is not in the quoted span", span
     need = _distinctive_claim_toks(claim_text)
     have = _expanded_toks({t[0] for t in content_tokens(snapped)})
+    q_echo = _distinctive_claim_toks(question or "")
     if need:
         hit = {t for t in need if t in have or any(e in have for e in _SYNONYM.get(t, []))}
         if not hit:
             return False, "claim wording is not supported by the quoted span", span
         core = {t for t in need if len(t) >= 6}
-        missing_core = [t for t in core if t not in hit]
+        missing_core = [
+            t
+            for t in core
+            if t not in hit
+            and (t in _FACTISH or t not in q_echo)
+        ]
         if missing_core:
             return False, "claim is not entailed by the quoted span", span
     return True, "ok", span

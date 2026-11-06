@@ -282,6 +282,10 @@ def test_llm_empty_claims_refuses_instead_of_dumping_terms(retriever, store):
     assert a.get("refused") is False
     assert a.get("claims")
     assert a.get("summary")
+    joined = ((a.get("summary") or "") + " " + blob).lower()
+    assert "pass" in joined
+    assert "flight" in joined or "airfare" in joined
+    assert "hotel" in joined
     assert "Limitation of Liability" not in (a.get("summary") or "")
 
 
@@ -1111,10 +1115,13 @@ def test_hotel_suite_unsupported_negative_is_not_published(retriever, store):
         generator=BedrockGenerator(client=_HotelSuiteNova()),
     )
     summary = a.get("summary") or ""
+    msg = a.get("message") or ""
     assert "suite" not in summary.lower()
     assert "cannot choose" not in summary.lower()
     blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
     assert "suite" not in blob.lower()
+    assert a.get("refused") is True
+    assert "don't specify" in msg.lower() or "do not specify" in msg.lower()
 
 
 def test_who_is_eligible_surfaces_more_than_criterion_d(retriever, store):
@@ -1129,6 +1136,8 @@ def test_who_is_eligible_surfaces_more_than_criterion_d(retriever, store):
     assert re.search(r"21", blob)
     assert re.search(r"student|career", blob, re.I)
     assert "Limitation of Liability" not in blob
+    for c in a.get("claims") or []:
+        assert len(c.get("quote") or "") < 600
 
 
 def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):

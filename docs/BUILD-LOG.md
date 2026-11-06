@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `257e811` (PR #1), F12 on top of F11 `17b43c7`. Live AWS at this writing is **`8d41fdf`**, not this head. Docs-only `31a2392` is not a code fix. **Not production-complete.**
+**Current branch head at time of this note:** F13 on PR #1 (on top of F12 pin `6f5aac2` / salvage `257e811` / F11 `17b43c7`). Live AWS zip-stamp **`257e811` is a deploy label, not zip integrity** — packaged `generator.py` was 198 bytes off the git blob. Docs-only `31a2392` is not a code fix. **Not production-complete.** Do not treat health `git_sha` as proof the zip matched git.
 
 How to read status:
 
@@ -145,6 +145,20 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Verification:** Mock — `test_llm_empty_claims_refuses_instead_of_dumping_terms` now asserts no dump and no hard refuse when short units exist; timeout test unchanged; `test_health_reports_git_sha_from_env`; student/suite/eligibility/year/venue tests from F11; eval **E16-students**. `pytest -q`: 118 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean.
 - **Status:** Mock-resolved. **Pending live** on a deploy of this branch. Live-confirmed identity for the failures above is **`8d41fdf`** only. F11 classes are still pending live.
 
+### F13 — Disputed zip-stamp `257e811`: packaging fidelity, not a green F11/F12 release
+
+- **Deploy identity (code-only Lambda 01:57 EST + Amplify job 7; no IAM / resource-config change):** health `git_sha` `257e811001fd67df330cadd243e03e2df7265037`. Lambda LastModified `2026-11-06T06:57:18.000+0000`, codeSha256 `l+TZp+y1Pr4HieXevk53KM7C/9vRFM4DDt0+w+dr1ew=`. Amplify job **7 SUCCEED**; Basic Auth true; frontend noauth HTTP 401. Raw: `tests/fixtures/live_257e811/REPORT.md` + `generator-source-diff.txt` (source path `/workspace/abw-deploy/live-257e811/` was not mounted here).
+- **Scorer-corrected live (not production-complete):** grant **9/16**, venue **2/4**, access **strict 0/4** (PWD-with-defects 2/4), other **3/7**. Quote dumps >600 on eligibility. `production_valid=False`.
+  - Grant: 01/03/05/10/12/15/16 full P+F+H PASS. **06** flight+hotel-only and **14** travel+lodging PASS when F+H present — **do not require pass**. **02/08** repaired JSON then missing flight/hotel (last-claim drop). **04/07/09/11/13** refused after entailment dropped supported benefits claims (question-echo `attendees` / `coverage` / `package` / `provide`).
+  - Venue: 01/03 travel buffer PASS. **02** false conflict (sessions reserved-seat minutes vs travel buffer). **04** refuse.
+  - Access: **01/03** both dates in the lead, Nov 14 **not quoted** → PASS-WITH-DEFECTS, not strict PASS. **02** empty summary FAIL. **04** refuse FAIL. Material both-dates is not quote-complete.
+  - ctrl_dates PASS (year-from-page). students ×2 **refused** — Terms B names university students; refusal is not a grounded answer and is not a license to invent yes. If age is absent, do not infer they skip 21. elig empty summary, **no age 21**, quotes 624–900 chars. hotel_room **broad “what I can answer” refusal is FAIL** (want docs-don't-specify). france / prior PASS.
+- **Root cause / aha (packaging):** `/api/health` `git_sha` is the stamp written into the zip (`_build_meta.py` / `ABW_GIT_SHA`). It labels the intended commit. It does **not** prove packed files equal `git show <sha>:backend/app/...`. Local packaged `generator.py` 18358 bytes (`0d29eb8e…`) vs remote `257e811` blob 18556 bytes (`829c33bf…`), delta **−198**. Packaged `parse_llm_json` used `cut = truncated or not body.rstrip().endswith("}")` and dropped the last claim whenever repaired JSON lacked a trailing `}` — including a complete hotel claim. Git `257e811` only drops an **incomplete** last claim (`incomplete_last`). `scripts/package_lambda.sh` previously copied the **worktree**, so dirty or leftover files shipped under a clean SHA stamp. Other packed files are **unproven**; treat full-tree integrity as staging from here, not “one file only.” This class also means earlier zip-stamped deploys may have been mixed. **Release evidence that health SHA == git SHA applies to the deploy label, not zip integrity.** No swagger / extra AWS surface.
+- **Root cause (answer quality, independent of the mixed zip):** F11 core-token entailment (`len>=6` must appear in the span) over-fired on Nova question-echo (`attendees`, `coverage`, `package`, `provide`) even when the quote was the Terms benefits list — hard refuse despite clear grant sources. Unslotted **count** clashes (10-minute reserved seat vs 30–45 travel minutes) inherited the question topic → false venue conflict. Salvage ranked program-name overlap over pass/flight/hotel bullets, so empty-claim recovery missed benefits. Broad hotel-suite questions refused with the generic source-backed line instead of docs-don't-specify. Eligibility list quotes still exceeded 600 chars on live (clip cap was not in the mixed zip).
+- **Change (this commit; `parse_llm_json` semantics unchanged):** (1) Pack **`git archive HEAD backend/app` only**. Write `app/_build_manifest.txt` (git blob id per file). `git hash-object` the packed file vs `HEAD:backend/app/...` and **fail the pack** on drift. Stamp `_build_meta.py`. Dirty worktree files are not packed. Do **not** restore `endswith("}")` last-claim cutting. (2) Entailment: question-echo tokens may be absent from the quote; **FACTISH** tokens (hotel / flight / student / suite / pass / negation / numbers) still must appear. Keep the grant supported list; do not force every claim one-by-one; do not accept unsupported student-yes or suite prohibition. (3) Duration questions also skip unslotted minute/hour count clashes; non-date clashes require a native shared slot. (4) Salvage scores expanded question facts over brand-name overlap so empty LLM claims bind pass/flight/hotel bullets, not marketing paragraphs. (5) Room-type/suite with no such fact in claims → refuse `unspecified` (“documents don't specify”). (6) Published list quotes cap at 600 chars after backward list expand (age 21 stays in the eligibility span). Bounded rewrite stays two turns. No canned grant line, no claim-join primary, no extractive dump.
+- **Verification:** Mock — `tests/unit/test_package_tree.py` (archive + manifest + `incomplete_last` kept); `test_parse_llm_json_repair_does_not_drop_complete_last_claim`; `test_attendees_question_echo_does_not_drop_benefits_claim`; `test_package_question_echo_does_not_drop_benefits_claim`; `test_unslotted_session_minutes_do_not_conflict_with_travel_buffer`; hotel suite pipeline requires refused + don't-specify; who-eligible quotes <600 and include 21; empty-claims salvage must surface pass+flight+hotel, not dump, not hard-refuse. `pytest -q`: 123 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1.**
+- **Status:** Mock-resolved. **Pending live** on a pack-from-git deploy of this head (100% manifest match), then a full production re-run. F11/F12 are **not** live-confirmed-fixed: the `257e811` stamp mixed trees. Access Nov 14 quotes, LLM eligibility A–D in the summary, student answers grounded on criterion B (not invented), and venue_04 refuse remain pending live. Do not score a refusal as PASS when the documents answer.
+
 ### F9 — Generator default / “answer only” UI
 
 - **Observed:** Refresh/new chat showed Extractive; live inspect grepped `useState("llm")`. Response card mixed claims/citations with the answer; “0 docs” in Bedrock mode.
@@ -176,6 +190,18 @@ Not a re-run of `8d41fdf`. Report: `tests/fixtures/live_ad4808_qa/REPORT.md`. Co
 | Students / eligible / suite | 4 | 3 fail, 1 incomplete D. | Entailment + list expand; E11, E15 |
 | France / prior | 2 | pass | Unchanged |
 | **Total** | **37** | **22 / 4 defect / 11 fail** | Mock-resolved; **not production-valid** |
+
+## Live snapshot (`257e811` zip-stamp, disputed integrity) — production, not complete
+
+Deploy: Lambda 2026-11-06 01:57 EST, codeSha256 `l+TZp+y1Pr4HieXevk53KM7C/9vRFM4DDt0+w+dr1ew=`, Amplify job 7 SUCCEED, Basic Auth true, noauth 401. Health git_sha equals the stamp, **not** the packed `generator.py` blob. Report: `tests/fixtures/live_257e811/REPORT.md`. Scorer-corrected (scoped F+H asks; access incomplete evidence ≠ strict pass; hotel_room broad refusal ≠ pass).
+
+| Group | Live on stamped `257e811` | How to read it |
+| --- | --- | --- |
+| Grant | **9/16** | 02/08 last-claim drop; 04/07/09/11/13 entailment refuse. 06/14 scoped F+H correctly PASS. |
+| Venue | **2/4** | 02 false sessions-minutes conflict; 04 refuse. |
+| Accessibility | **strict 0/4** (PWD 2) | 01/03 both dates, Nov14 unquoted. 02 empty. 04 refuse. |
+| Dates / suite / students / elig | pass / broad refuse FAIL / refuse / missing age 21 | Student refusal ≠ pass. Do not invent yes. Elig quotes >600. |
+| France / prior | pass / pass | Off-topic / reapply. |
 
 ## Live snapshot (`8d41fdf`) — production, not complete
 
@@ -223,6 +249,13 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | Empty LLM claims salvage short units (F12) | `test_llm_empty_claims_refuses_instead_of_dumping_terms` (no dump, no hard refuse); timeout still refuses |
 | Health git_sha (F12) | `test_health_reports_git_sha_from_env`, `frontend/lib/presentAnswer.test.ts` |
 | Students grounded vs false-yes (F12) | eval `E16-students`; `test_student_claim_not_entailed_by_application_period_is_dropped` |
+| Pack from git + manifest (F13) | `tests/unit/test_package_tree.py`; `scripts/package_lambda.sh` (`git archive`, hash-object, fail on drift) |
+| Repair must not drop a complete last claim (F13 confirm) | `test_parse_llm_json_still_keeps_complete_repaired_last_claim` — do not revive `endswith("}")` cut |
+| Question-echo entailment vs FACTISH (F13) | `test_attendees_question_echo_does_not_drop_benefits_claim`, `test_package_question_echo_does_not_drop_benefits_claim`; suite/student negatives still fail |
+| Unslotted session minutes ≠ travel buffer (F13) | `test_unslotted_session_minutes_do_not_conflict_with_travel_buffer` |
+| Hotel room unspecified (F13) | `test_hotel_suite_unsupported_negative_is_not_published` (refused + don't specify) |
+| Eligibility list ≤600 with age 21 (F13) | `test_who_is_eligible_*`, `test_eligibility_d_quote_expands_to_earlier_list_items` |
+| Empty-claim salvage binds benefits bullets (F13) | `test_llm_empty_claims_refuses_instead_of_dumping_terms` (pass+flight+hotel, no dump) |
 | Grant coverage semantics (mock extractive claims) | eval `E2` in `evals/questions.json` |
 | Multi-turn / history not evidence | `evals/chat_cases.json`, `tests/test_evals.py` |
 | LLM default | `frontend/lib/generatorMode.ts`, `frontend/lib/generatorMode.test.ts` |
@@ -239,5 +272,6 @@ Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live
 - Treating every date in the retrieved set as a conflict for the current question.
 - Calling mock-green “production-valid” without a fresh live batch on that commit.
 - Counting a source-backed refusal as a pass when the documents do answer (students, grant_11/16).
+- Treating `/api/health` `git_sha` as proof the Lambda zip matched that git tree.
 
 `docs/HLD.md` still mentions extractive timeout fallback; that path was removed for LLM mode in `7450b56`. Prefer this journal + `ask.py` / `generator.py` over that HLD line until the HLD is updated.

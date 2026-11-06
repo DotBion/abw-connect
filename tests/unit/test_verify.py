@@ -457,8 +457,39 @@ def test_students_are_not_entailed_by_application_period_sentence():
         "Students can apply for the All Builders Welcome Grant.",
         "Applications for the Program must be received during the Application Period of an Event",
         TERMS_PAGE,
+        question="Can students apply for the All Builders Welcome Grant?",
     )
     assert not ok
+
+
+def test_attendees_question_echo_does_not_drop_benefits_claim():
+    """Live 257e811 grant_04/07/13: Nova echoed 'attendees'/'coverage' into a supported benefits claim."""
+    quote = (
+        'Participants of the Program will receive the following benefits ("Program Benefits"): '
+        "- A full conference pass to the Event you applied for"
+    )
+    ok, why, _ = verify(
+        "The grant covers a full conference pass, roundtrip flight, and hotel accommodations for attendees.",
+        quote,
+        TERMS_PAGE,
+        question="What does ABW grant coverage include for attendees?",
+    )
+    assert ok, why
+
+
+def test_package_question_echo_does_not_drop_benefits_claim():
+    """Live 257e811 grant_09: 'package'/'provide' in the question must not fail entailment."""
+    quote = (
+        'Participants of the Program will receive the following benefits ("Program Benefits"): '
+        "- A full conference pass to the Event you applied for"
+    )
+    ok, why, _ = verify(
+        "The All Builders Welcome Grant package provides a full conference pass, roundtrip flight, and hotel.",
+        quote,
+        TERMS_PAGE,
+        question="What package does the All Builders Welcome Grant provide?",
+    )
+    assert ok, why
 
 
 def test_hotel_suite_negative_is_not_entailed_by_hotel_bullet():
@@ -493,6 +524,9 @@ def test_eligibility_d_quote_expands_to_earlier_list_items():
     assert "21 years of age" in snapped
     assert "university student" in snapped or "first 5 years" in snapped
     assert "Limitation of Liability" not in snapped
+    clipped = clip_quote_to_support("You must be at least 21 years of age.", snapped)
+    assert "21" in clipped
+    assert len(clipped) <= 600
 
 
 def test_clip_quote_drops_heading_dump_to_supporting_sentence():

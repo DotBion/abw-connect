@@ -194,7 +194,8 @@ def _clash(fa: set[tuple], fb: set[tuple]) -> list[tuple]:
 
 _DURATION_QUESTION = re.compile(
     r"\b(how much time|how long|minutes|hours|leave between|between venues|"
-    r"between properties|travel time|time should i leave|shuttle)\b",
+    r"between properties|travel time|time should i leave|shuttle|"
+    r"buffer|moving between|transportation between|getting from one venue)\b",
     re.I,
 )
 _DATE_QUESTION = re.compile(r"\b(deadline|when is|what day|what date|which day)\b", re.I)
@@ -237,7 +238,12 @@ def resolve(chunks: list[dict], topic: str | None, question: str | None = None) 
             fa, fb = F[i], F[j]
             clash = _clash(fa, fb)
             if skip_dates:
-                clash = [(x, y) for x, y in clash if not (x[0] == "date" and y[0] == "date")]
+                clash = [
+                    (x, y)
+                    for x, y in clash
+                    if not (x[0] == "date" and y[0] == "date")
+                    and not (x[0] == "count" and y[0] == "count" and x[1] in {"minute", "hour"})
+                ]
             if not clash:
                 continue
             native_a, native_b = native_slots[i], native_slots[j]
@@ -257,11 +263,17 @@ def resolve(chunks: list[dict], topic: str | None, question: str | None = None) 
                 if not same_deadline and (not native_a or not native_b or native_a != native_b):
                     continue
             else:
-                sa, sb = native_a or topic, native_b or topic
-                if sa and sb and sa != sb and not (
-                    str(sa).endswith("_deadline") and str(sb).endswith("_deadline")
-                ):
-                    continue
+                # Unslotted counts (travel minutes vs reserved-seat minutes) must
+                # not inherit the question topic and fire a false conflict.
+                sa, sb = native_a, native_b
+                if not sa or not sb or sa != sb:
+                    if not (
+                        sa
+                        and sb
+                        and str(sa).endswith("_deadline")
+                        and str(sb).endswith("_deadline")
+                    ):
+                        continue
 
             a_off = a.get("source_type") == "official"
             b_off = b.get("source_type") == "official"

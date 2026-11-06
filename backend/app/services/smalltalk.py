@@ -175,7 +175,12 @@ def task_reply(question: str, topics, answerable):
 
 
 def refusal_reply(reason: str, topics, answerable, question=""):
-    if reason == "no_verified_claim":
+    if reason == "unspecified":
+        msg = (
+            "The documents I have don't specify that, so I won't infer a yes or a prohibition. "
+            "An alumni advisor or AWS event support can confirm. Here's what I can answer:"
+        )
+    elif reason == "no_verified_claim":
         msg = (
             "I couldn't find a clear, source-backed answer to this in the ABW and re:Invent documents I have, "
             "so I'd rather not guess. An alumni advisor or AWS event support can confirm. Here's what I can answer:"

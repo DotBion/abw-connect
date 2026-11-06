@@ -30,7 +30,7 @@ The FastAPI app is Lambda-ready via Mangum:
 
       bash scripts/package_lambda.sh
 
-  That writes `lambda-dist/abw-connect-backend.zip`. Do not commit the zip.
+  That writes `lambda-dist/abw-connect-backend.zip` from **`git archive HEAD backend/app`** (committed tree only) plus `app/_build_manifest.txt` (git blob ids). Dirty worktree files are not packed. `/api/health` `git_sha` labels the packing commit; it is not by itself proof a previous zip matched git. Do not commit the zip.
 - API Gateway HTTP API (recommended) with a catch-all `$default` or `/api/{proxy+}` route, payload format 2.0
 - Memory 1024 MB, timeout ≥ 29 s (Bedrock Retrieve + Converse must fit in one request)
 

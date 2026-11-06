@@ -35,6 +35,7 @@ _DOMAIN_STOP = {
 }
 from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
 from .verify import (
+    _FACTISH,
     align_quote,
     clip_quote_to_support,
     locate,
@@ -227,14 +228,27 @@ def _timeout_error(gen_error: str | None) -> bool:
     return "timeout" in s
 
 
+_SALVAGE_BRAND = {
+    "grant", "abw", "aws", "all", "builders", "welcome", "program", "reinvent", "event",
+}
+
+
 def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
     """Last resort: short retrieved units that overlap the question.
 
     Used only when the LLM produced no verified claim. Units stay sentence/bullet
-    sized so Terms dumps never become the answer. The visible sentence is still
-    written by short_answer when a writer exists.
+    sized so Terms dumps never become the answer. Score expanded question facts
+    (pass/flight/hotel, student, deadline) above brand-name overlap so marketing
+    paragraphs do not beat the supporting bullets.
     """
-    scored: list[tuple[int, int, int, str]] = []
+    qtoks = [t for t in tokenize(question) if t not in _STOP]
+    focus: set[str] = set()
+    for t in qtoks:
+        focus.update(EXPAND.get(t, []))
+        if t not in _SALVAGE_BRAND:
+            focus.add(t)
+    focus -= _SALVAGE_BRAND
+    scored: list[tuple[float, int, int, str]] = []
     for pi, c in enumerate(chunks or []):
         if c.get("source_type") != "official":
             continue
@@ -246,15 +260,33 @@ def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
             n = _overlap(question, t)
             if n <= 0:
                 continue
-            scored.append((n, pi, ui, t))
+            utoks = set(tokenize(t))
+            n_focus = len(focus & utoks)
+            if n_focus <= 0:
+                continue
+            n_fact = len((focus & _FACTISH) & utoks)
+            score = (n_focus * 8 + n_fact * 4 + n) / max(len(t) / 100.0, 1.0)
+            scored.append((score, n_fact, pi, ui, t))
+    fact_rows = [row for row in scored if row[1] > 0]
+    if fact_rows:
+        scored = fact_rows
     scored.sort(key=lambda row: -row[0])
     out = []
-    for _n, pi, ui, t in scored[:8]:
+    for _n, _nf, pi, ui, t in scored[:4]:
         out.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="short_unit"))
     return out
 
 
-def _collect_verified(raw, active, retriever):
+def _room_type_unspecified(question: str, claims: list) -> bool:
+    """True when the user asked about room type/suite and no claim actually says so."""
+    q = (question or "").lower()
+    if not any(k in q for k in ("suite", "room type", "own room", "upgrade")):
+        return False
+    blob = " ".join((c.get("text") or "") + " " + (c.get("quote") or "") for c in claims or []).lower()
+    return not any(k in blob for k in ("suite", "room type", "own room"))
+
+
+def _collect_verified(raw, active, retriever, question: str | None = None):
     pages: dict[str, str] = {}
     claims, dropped = [], []
     for original in raw:
@@ -269,7 +301,7 @@ def _collect_verified(raw, active, retriever):
         page = pages[key]
         quote = cl.get("quote") or ""
         text = cl.get("text") or ""
-        ok, why, span = verify(text, quote, page)
+        ok, why, span = verify(text, quote, page, question=question)
         if ok:
             aligned = page[span[0] : span[1]] if span else quote
             published = clip_quote_to_support(text, aligned)
@@ -528,11 +560,11 @@ def ask(
                     )
                 )
 
-    claims, dropped = _collect_verified(raw, active, retriever)
+    claims, dropped = _collect_verified(raw, active, retriever, question=question)
     llm_had_claims = bool(claims)
     if not claims and not _timeout_error(gen_error):
         salvage = _short_evidence_claims(question, active)
-        extra, extra_dropped = _collect_verified(salvage, active, retriever)
+        extra, extra_dropped = _collect_verified(salvage, active, retriever, question=question)
         dropped.extend(extra_dropped)
         if extra:
             dropped.append(
@@ -647,7 +679,14 @@ def ask(
                 )
             )
 
-    refused = not claims
+    unspecified = _room_type_unspecified(question, claims)
+    if unspecified:
+        if summary:
+            dropped.append(
+                dict(text=summary, source="answer", quote="", reason="docs do not specify room type")
+            )
+        summary = None
+    refused = not claims or unspecified
     out = dict(
         base,
         claims=claims,
@@ -678,7 +717,8 @@ def ask(
         latency_ms=int((time.time() - t0) * 1000),
     )
     if refused:
-        _friendly_refusal(out, "no_verified_claim", question, retriever, event_year, include_alumni, topic_hint, chunks)
-        _log_unanswered(store, question, "no_verified_claim", event_year, conversation_id)
+        why = "unspecified" if unspecified else "no_verified_claim"
+        _friendly_refusal(out, why, question, retriever, event_year, include_alumni, topic_hint, chunks)
+        _log_unanswered(store, question, why, event_year, conversation_id)
         out["latency_ms"] = int((time.time() - t0) * 1000)
     return out
