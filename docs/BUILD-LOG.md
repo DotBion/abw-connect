@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F16 on PR #1, following live F15 `9f554ba` (`9f554baa70b68d68fae54dd5a98c77e0cc36c009`; journal pin `78cf246` not deployed). Live AWS **`9f554ba` is blob-proven: venue 4/4, access strict 4/4, other 7/7; grant 13/16 + stress 5/10 — NOT production-valid**. **F16 is mock-resolved only — not live validated.**
+**Current branch head at time of this note:** F16 code `e360f05` (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) on PR #1, following live F15 `9f554ba` (journal pin `78cf246` not deployed). Live AWS **`9f554ba` is blob-proven: venue 4/4, access strict 4/4, other 7/7; grant 13/16 + stress 5/10 — NOT production-valid**. **F16 is mock-resolved only — not live validated.**
 
 How to read status:
 
@@ -234,7 +234,7 @@ Random mock Nova variants (empty, list, pass-only, malformed JSON, by-when) exer
 
 Students scorer `hard_yes_with_conditional`: summary “Yes, students can apply if they are preparing for a career in technology.” Claims include A (21) and B. Not a blanket yes, but age 21 was not in the **summary**. Elig names 21 + career/student + prior grant; “not affiliated with AWS” is a coarse gloss of E/F — do not fabricate a stricter categorical.
 
-#### Change (this F16 head)
+#### Change (`e360f05`)
 
 1. **Coverage intent** (cover/include/pay/package/… **and** grant/abw/builders/funding), including “the grant” + re:Invent without the ABW acronym. Not an exact-phrase special case.
 2. **Official same-doc benefit slots.** Registration pass + hotels-FAQ hotel is not Program Benefits. Generic coverage needs P+F+H in one official doc; scoped travel/lodging needs F+H only.
