@@ -56,6 +56,25 @@ EXPAND = {
 }
 
 HEADING = re.compile(r"^(#{2,4})\s+(.*)$")
+
+
+def canonical_doc_id(doc_id: str) -> str:
+    """Map Bedrock S3 URIs (s3://bucket/kb/official/2026/foo.md#0) onto local doc ids."""
+    s = (doc_id or "").strip()
+    if not s:
+        return ""
+    s = s.split("#", 1)[0]
+    if "://" in s:
+        s = s.split("://", 1)[-1]
+        s = s.split("/", 1)[-1] if s else s
+    if "/kb/" in s:
+        s = s.split("/kb/", 1)[1]
+    elif s.startswith("kb/"):
+        s = s[3:]
+    s = s.lstrip("/")
+    if s.endswith(".md"):
+        s = s[:-3]
+    return s
 META_LINE = re.compile(r"^(-|\*)\s+(Source|Section|Event year|Source type|Retrieved):", re.I)
 
 
@@ -272,4 +291,11 @@ class LocalIndex:
 
     def doc_text(self, doc_id: str) -> str:
         d = self.by_doc.get(doc_id)
-        return d.text if d else ""
+        if d:
+            return d.text
+        alt = canonical_doc_id(doc_id)
+        if alt and alt != doc_id:
+            d = self.by_doc.get(alt)
+            if d:
+                return d.text
+        return ""

@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `68dd830` (PR #1), F14 on top of F13 `30d420e`. Live AWS **`30d420e` packaging is live-confirmed** (115/115 git blobs, 22/22 Lambda app files). Semantic quality is **not** green. Docs-only `31a2392` is not a code fix. **Not production-complete.**
+**Current branch head at time of this note:** F15 on PR #1 (`cursor/abw-connect-mvp-50e0`), following live-failed F14 `68dd830` / pin `93e1249`. Live AWS **`68dd830` is blob-proven and NOT production-valid**. Packaging remains live-confirmed from `30d420e`. **This F15 head is mock-resolved only — not live validated.**
 
 How to read status:
 
@@ -169,7 +169,51 @@ Do not treat a mock pass as production-valid under Nova variation.
   - Students: “Students can apply” not entailed; salvage did not bind criterion B + age 21. student2 invented “do not specify” (unsupported negative). Elig: D/E/G claims not entailed; age 21 absent. Terms A/B are the source.
 - **Change (`68dd830`):** (1) One extra retrieve with EXPAND tokens when those facts are missing, and when an accessibility-deadline question has fewer than two dates (`received by November`). (2) After verify, harvest **sibling list items** as their own quotes (`expand_list_span(..., bullets=True)` only here — a pass bullet still cannot entail a flight claim). Coverage questions recover flight/hotel; eligibility/student recover A (21) next to B. (3) Clip a structured list by the claim’s numbers/tokens so November 14th at the end of the FAQ is kept. Resolver injects the containing sentence, not a 480-char prefix. (4) `slot_of`: `submitted` / `by when` count as deadline-ish with accessibility wording. (5) Summary question-echo of non-FACTISH words is allowed (`accommodation`/`submitted`); `student`/`hotel`/`suite` still cannot leak. (6) Salvage no longer requires FACTISH `conference`; EXPAND `coverage`/`summarize`/`buffer`/`moving`. No canned grant sentence, no claim-join primary, no excerpt dump. Suite unspecified unchanged.
 - **Verification:** Mock — `test_pass_only_claim_recovers_sibling_flight_and_hotel`; `test_registration_session_claims_fall_back_to_program_benefits`; `test_summarize_coverage_is_not_no_support`; `test_venue_buffer_empty_llm_claims_bind_additional_time`; `test_clip_keeps_november_14_after_accessibility_service_list`; `test_summary_question_echo_accommodation_is_not_a_leak`; `test_accessibility_accommodation_submitted_keeps_both_dates`; student salvage requires 21 + student, not “do not specify”; hotel suite still refused + don’t-specify. `pytest -q`: 130 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1.**
-- **Status:** Mock-resolved. Packaging live-confirmed on `30d420e`. Semantic **pending live** on this F14 head. Not production-complete.
+- **Status:** Mock-resolved. **Live-observed FAIL** on exact `68dd830` (see F15). Packaging live-confirmed on `30d420e`. Not production-complete.
+
+### F15 — Live `68dd830` not production-valid; intent retrieve + atomic salvage + conflict-date claims
+
+- **Live identity (immutable QA zip; no redeploy by this agent):** exact code commit `68dd830ffa413585eb359eae607fdffd9b9ff739`. Health `git_sha` matches. Source integrity **117/117** git blobs; Lambda app **22/22**; frontend source **22/22**. Lambda LastModified `2026-11-06T07:42:28.000+0000`, codeSha256 `Xvqg81wUGwsD1z5S2KjP7JPxQ0iJoWkkp+TwcxKKe4g=`. Amplify job **9 SUCCEED**. Generator remains `llm:bedrock:amazon.nova-lite-v1:0`. Raw: `tests/fixtures/live_68dd830/{REPORT.md,FAILURES.md,retry1-score.json,raw/}`.
+- **Scorer-corrected live (not production-complete):** grant **13/16**, venue **2/4**, access **strict 0/4** (all 4 pass-with-defects), other **4/7**. `quote_over_600=False`. `production_valid=False`. Retry without redeploy recovered grant_02/14 only.
+- **Why F14 mocks were green and live still failed (not “the scorer is wrong”):** local BM25 already returns Terms / agenda / FAQ as short heading chunks with `document_text` populated. Live Bedrock returns `s3://…/kb/official/2026/foo.md` ids, fat `#N` units, and empty `document_text` on Lambda (kb is not in the zip). F14 tests therefore never saw: (1) registration FAQs occupying the top-6 so Terms never become active, (2) pass/flight/hotel split across Terms slices so list-walk cannot expand, (3) FAQ November 14th in chunk.text while claims only clip Nov. 13, (4) sessions FAQ containing the buffer sentence inside a >400 unit that also has unrelated bullets. Mock “corrected gaps” were sibling-harvest / clip / EXPAND-overlap on **already-retrieved local sections**. Live missed the retrieve-and-split conditions those tests assumed.
+
+#### Live traces (red-before)
+
+| Case | Live `68dd830` | What the raw record actually shows |
+| --- | --- | --- |
+| grant_11 | refuse, 0 claims | Passages: faqs-about, faqs-registration, know-before-you-go, **abw-grant**, agenda — **no abw-terms**. Invalid registration claims dropped. `_top_up_hits` treated EXPAND `cover`→pass/hotel overlap with the registration FAQ as enough. No recovery retrieve. |
+| grant_02 | pass-only; missing F+H | Terms **were** retrieved (`abw-terms` quote). Harvest did not add sibling flight/hotel (Bedrock split bullets). Retry recovered → selection/gen instability, not missing docs. |
+| grant_14 | hotel only; missing flight | Flight claim died `quote is not a substring`. Hotel quote survived. Retry recovered. |
+| venue_02/04 | refuse after 3 JSON; `generator_error`; **dropped=[]** | Getting-around + sessions retrieved; **agenda not in the 6**. Sessions FAQ *does* contain “allow for additional travel time between venues.” Salvage returned nothing: fat unit >400, and `_atomic_units` returned other bullets only, skipping the non-bullet buffer sentence. Adjacent venue_01/03 succeeded on the same agenda line. Never invent numeric minutes. |
+| access_01–04 | PWD: lead names Nov. 13 **and** November 14th; **both claims cite Nov. 13**; second claim is duplicate `Nov. 13, 2026` | Notes cite accessibility-services.md **and** faqs-accessibility.md. Dropped is only `replaced: unresolved contradiction` (the LLM summary). **No dropped November 14th claim.** Locate-prefix was a hypothesis only; injection never produced a FAQ quote. `conflict_lead_summary` reads November 14th from **chunk.text**, not from verified claims. |
+| student1/2 | refuse, empty “Here's what I can answer:” | Terms retrieved. Claim “Students can apply” vs Application Period quote → not entailed. Salvage empty (fat eligibility blob). Must not blanket yes; bind A (21) + B (university student) and answer conditionally. |
+| elig_01 | refuse; missing_age_21 | D–I claims quoted from D onward, not entailed. Age 21 never bound. Fat A–I unit skipped at >400. |
+
+#### Change (this F15 head)
+
+1. **S3 doc ids:** `canonical_doc_id()` maps `s3://bucket/kb/official/2026/foo.md#N` onto local `official/2026/foo` so tests (and any host that still has kb/) can `document_text`. Live Lambda still has no kb in the zip — recovery cannot depend on full-doc remap.
+2. **Intent top-up:** Program Benefits means roundtrip **or** (pass+flight) **or** (flight+hotel), not “pass and hotel-transfer” in a registration FAQ. Duration top-up requires the word **additional**, not merely “properties” (getting-around shuttles).
+3. **`_splice_intent_chunks`:** if Terms / agenda / second deadline date ranked 7th after top-up, keep those units even when `select_chunks` cap is 6.
+4. **Atomic units:** union bullets **and** sentences so a fat sessions FAQ still yields the buffer sentence; lettered eligibility A–I split under 400.
+5. **Missing-fact bind:** after sibling harvest, bind in-scope official units for pass/flight/hotel (generic coverage) or flight/hotel only (scoped travel/lodging). Eligibility wants 21 + student/university + previously + employee. Students want 21 + B, not a yes/no.
+6. **Conflict dates:** inject sentence quotes from **full evidence page / chunk.text** for unquoted conflict days; require the day number in the snippet; drop duplicate same-doc same-day clips. Both dates become claims with correct sources. Strict access needs the summary **and** a short supporting quote for Nov. 13 **and** November 14th.
+7. Generator stays Bedrock/Nova Lite. No canned grant/venue/topic sentence. No claim-join primary. No excerpt dump. Suite unspecified and France/prior/dates paths unchanged. `parse_llm_json` still keeps a complete repaired last claim (`incomplete_last`).
+
+#### Green-after (mock only)
+
+| Live miss | Regression | Mock now |
+| --- | --- | --- |
+| grant_11 no Terms | `_NoTermsFirstRetriever` + registration nova | second retrieve; pass/flight/hotel bound |
+| grant_02/14 split bullets | `_SplitBenefitsRetriever` + pass-only / hotel-only novas | missing-fact bind F+H; scoped F+H does not require pass |
+| venue_02/04 fat sessions | `_FatChunkRetriever` + `_NoAgendaFirstRetriever` + empty/malformed JSON | “additional time/travel”; no invented minutes |
+| access Nov14 unquoted | fat FAQ + `_Dec4NoiseNova` / `_ByWhenAccessNova` | lead 13+14; quotes Nov. 13 **and** November 14th; both docs cited |
+| students / elig fat Terms | fat chunks + wrong-quote / empty novas | 21 + student/career (+ previously/employee on elig); no blanket yes; no “do not specify” |
+| S3 ids empty page | `_S3DocRetriever` | quotes still verify |
+
+Random mock Nova variants (empty, list, pass-only, malformed JSON, by-when) exercise the **deterministic** post-verifier. They do not dictate the user-facing sentence.
+
+- **Verification:** `tests/integration/test_live_68dd830_recovery.py`, `tests/unit/test_doc_id.py`, plus existing pipeline siblings / venue / student / suite / flight-only. `pytest -q`: **143 passed**. evals: **25 passed**. Frontend tests: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
+- **Status:** Mock-resolved. Live `68dd830` **observed-fail**. F15 **pending live**. Not production-complete.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -284,6 +328,7 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | Grant retrieve/support (F14) | `test_registration_session_claims_fall_back_to_program_benefits`; `test_summarize_coverage_is_not_no_support` |
 | Venue buffer salvage (F14) | `test_venue_buffer_empty_llm_claims_bind_additional_time` |
 | FAQ November 14th quote (F14) | `test_clip_keeps_november_14_after_accessibility_service_list`; `test_accessibility_accommodation_submitted_keeps_both_dates` |
+| Live `68dd830` S3 ids / fat units / no-Terms-first (F15) | `tests/unit/test_doc_id.py`; `tests/integration/test_live_68dd830_recovery.py` (S3 wrap, fat eligibility/students, split benefits, registration top-up, access both-date quotes, venue no-agenda salvage, malformed/list/by-when novas) |
 | Summary question-echo (F14) | `test_summary_question_echo_accommodation_is_not_a_leak`; student leak still fails |
 | Students 21 + B, not invented yes/no (F14) | `test_student_claim_not_entailed_by_application_period_is_dropped` (21 + student; no “do not specify”) |
 | Grant coverage semantics (mock extractive claims) | eval `E2` in `evals/questions.json` |
