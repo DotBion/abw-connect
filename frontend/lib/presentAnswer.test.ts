@@ -3,7 +3,6 @@ import { describe, it } from "node:test";
 import type { ChatResponse } from "../services/api.ts";
 import {
   composePrimaryAnswer,
-  coverageFromClaims,
   detailNotes,
   formatHealthStatus,
   hasTraceDetails,
@@ -51,13 +50,11 @@ describe("composePrimaryAnswer", () => {
     assert.equal(text.includes("Participants receive"), false);
   });
 
-  it("composes a concise coverage answer from verified benefit quotes when there is no summary", () => {
+  it("does not dump retrieved excerpts or invent a canned answer when there is no LLM summary", () => {
     const termsDump =
       'These AWS All Builders Welcome Grant Program Terms & Conditions (these "Terms") contain the terms ' +
-      'and conditions that govern your participation. Participants of the Program will receive the following ' +
-      'benefits ("Program Benefits"): A full conference pass to the Event you applied for; ' +
-      'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application ' +
-      'and the city of the Event ("Event Location"); Hotel accommodations in Event Location during the Event.';
+      'and conditions that govern your participation. D. you have not previously accepted a grant. ' +
+      'Limitation of Liability. Section 1.7 Termination.';
     const cit = {
       doc_id: "t",
       title: "Terms",
@@ -68,6 +65,7 @@ describe("composePrimaryAnswer", () => {
     };
     const text = composePrimaryAnswer(
       answer({
+        summary: null,
         claims: [
           { text: termsDump, quote: termsDump, citation: cit },
           {
@@ -75,23 +73,12 @@ describe("composePrimaryAnswer", () => {
             quote: "A full conference pass to the Event you applied for;",
             citation: cit,
           },
-          {
-            text: "Hotel accommodations in Event Location during the Event.",
-            quote: "Hotel accommodations in Event Location during the Event.",
-            citation: cit,
-          },
         ],
       }),
     );
-    assert.match(text, /conference pass/i);
-    assert.match(text, /Hotel accommodations/i);
-    assert.ok(text.length < termsDump.length);
+    assert.equal(text, "");
     assert.equal(/These AWS All Builders Welcome Grant Program Terms/.test(text), false);
-    const extracted = coverageFromClaims([
-      { text: termsDump, quote: termsDump, citation: cit },
-    ]);
-    assert.match(extracted || "", /Program Benefits/);
-    assert.match(extracted || "", /conference pass/);
+    assert.equal(/Limitation of Liability/.test(text), false);
   });
 
   it("does not invent claims: empty verified data yields an empty narrative", () => {
@@ -175,6 +162,32 @@ describe("composePrimaryAnswer", () => {
     );
     assert.equal(a, b);
     assert.ok(a.indexOf("13") < a.indexOf("14"));
+  });
+
+  it("keeps an LLM venue-time summary instead of inventing an event-date conflict", () => {
+    const cit = {
+      doc_id: "official/2026/know-before-you-go",
+      title: "Know before you go",
+      section: "Plan your schedule",
+      source_url: "https://example",
+      event_year: 2026,
+      source_type: "official" as const,
+    };
+    const text = composePrimaryAnswer(
+      answer({
+        summary: "Allow 30 to 45 minutes between venues, and additional time for travel between properties.",
+        claims: [
+          {
+            text: "Allow 30 to 45 minutes between venues.",
+            quote: "allow 30 to 45 minutes between venues",
+            citation: cit,
+          },
+        ],
+      }),
+    );
+    assert.match(text, /30/);
+    assert.equal(/disagree/i.test(text), false);
+    assert.equal(/December|Nov\.?\s*30/i.test(text), false);
   });
 
   it("does not use Agenda December 4 when the conflict is Nov. 13 vs November 14th", () => {

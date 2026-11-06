@@ -43,7 +43,7 @@ def test_new_chat_then_history_not_used_as_evidence(retriever, store):
     assert all(h["turn_type"] != "smalltalk" for h in hist)
 
 
-def test_llm_timeout_falls_back_to_extractive(retriever, store):
+def test_llm_timeout_refuses_instead_of_dumping_excerpts(retriever, store):
     class Boom:
         name = "boom"
 
@@ -60,9 +60,14 @@ def test_llm_timeout_falls_back_to_extractive(retriever, store):
         store=store,
         generator=gen,
     )
-    assert a["generator"] == "extractive"
+    assert a["refused"] is True
+    assert a["generator"] != "extractive"
     assert a["generator_error"]
-    assert a["claims"]
+    summary = a.get("summary") or ""
+    assert "Limitation of Liability" not in summary
+    assert len(summary) < 400
+    blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
+    assert "These AWS All Builders Welcome Grant Program Terms" not in blob
 
 
 PROFILE_GRANTEE_2026 = {"event_year": 2026, "include_alumni": True, "role": "grantee"}
@@ -247,7 +252,7 @@ class _Dec4NoiseNova:
         return json.dumps({"answer": "The deadline for all requests is Nov. 13, 2026", "claims": claims})
 
 
-def test_llm_empty_claims_still_answers_from_retrieved_terms(retriever, store):
+def test_llm_empty_claims_refuses_instead_of_dumping_terms(retriever, store):
     a = ask(
         BENEFITS_Q,
         PROFILE_GRANTEE_2026,
@@ -255,11 +260,11 @@ def test_llm_empty_claims_still_answers_from_retrieved_terms(retriever, store):
         store=store,
         generator=BedrockGenerator(client=_EmptyClaimsNova()),
     )
-    assert a["refused"] is False
-    assert a["claims"]
-    blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
-    assert re.search(r"conference pass", blob, re.I)
-    assert a.get("generator_error")
+    assert a["refused"] is True
+    summary = a.get("summary") or a.get("message") or ""
+    assert "Limitation of Liability" not in summary
+    assert "Section 1.7" not in summary
+    assert "These AWS All Builders Welcome Grant Program Terms" not in (a.get("summary") or "")
 
 
 def test_llm_source_prefix_and_stripped_quotes_are_kept(retriever, store):
@@ -371,8 +376,8 @@ def test_repaired_nested_source_claims_are_verified(retriever, store):
     assert "These AWS All Builders Welcome Grant Program Terms" not in summary
 
 
-def test_extractive_grant_cover_uses_concise_source_grounded_summary(retriever, store):
-    """cover_06: extractive fallback must not dump the Terms as the primary answer."""
+def test_extractive_grant_cover_does_not_use_terms_dump_as_summary(retriever, store):
+    """cover_06: missing LLM answer must not become a Terms dump or a canned coverage sentence."""
     a = ask(
         "Please tell me: What does the All Builders Welcome Grant cover?",
         PROFILE_GRANTEE_2026,
@@ -380,14 +385,13 @@ def test_extractive_grant_cover_uses_concise_source_grounded_summary(retriever, 
         retriever=retriever,
         store=store,
     )
-    assert a["refused"] is False
     summary = a.get("summary") or ""
-    assert summary
-    assert re.search(r"conference pass", summary, re.I)
-    assert re.search(r"flight", summary, re.I)
-    assert re.search(r"hotel", summary, re.I)
-    assert len(summary) < 800
     assert "These AWS All Builders Welcome Grant Program Terms" not in summary
+    assert "Limitation of Liability" not in summary
+    assert "Section 1.7" not in summary
+    assert len(summary) < 700
+    canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    assert summary.strip() != canned
 
 
 def test_grant_coverage_verifies_when_local_document_text_is_empty(retriever, store):
@@ -401,3 +405,141 @@ def test_grant_coverage_verifies_when_local_document_text_is_empty(retriever, st
     assert a["refused"] is False
     assert a["claims"]
     assert any("Program Benefits" in (c.get("quote") or "") for c in a["claims"])
+    summary = a.get("summary") or ""
+    assert summary
+    assert len(summary) < 500
+    assert "Limitation of Liability" not in summary
+
+
+class _DumpAnswerNova:
+    """Live cover_06 shape: model pastes retrieved Terms into answer."""
+
+    name = "fake-nova-dump"
+
+    def complete(self, system, user, **k):
+        m = re.search(
+            r"\[(P\d+\.U\d+)\] (Participants of the Program will receive the following benefits "
+            r'\("Program Benefits"\):)',
+            user,
+        )
+        assert m, "expected Program Benefits unit"
+        return json.dumps(
+            {
+                "answer": user,
+                "claims": [
+                    {
+                        "text": "The grant covers Program Benefits: a conference pass, roundtrip flight, and hotel.",
+                        "source": m.group(1),
+                        "quote": m.group(2),
+                    }
+                ],
+            }
+        )
+
+
+def test_llm_passage_dump_is_not_used_as_primary_answer(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_DumpAnswerNova()),
+    )
+    summary = a.get("summary") or ""
+    assert "Limitation of Liability" not in summary
+    assert "Section 1.7" not in summary
+    assert "you are not an employee" not in summary.lower()
+    assert len(summary) < 650
+    canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    assert summary.strip() != canned
+
+
+VENUE_Q = "How much time should I leave between re:Invent venues?"
+
+
+class _VenueTimeNova:
+    """LLM writes the venue-transfer answer from retrieved guidance, not event dates."""
+
+    name = "fake-nova-venue"
+
+    def complete(self, system, user, **k):
+        m45 = re.search(
+            r"\[(P\d+\.U\d+)\]([^\[]{0,120}30 to 45 minutes between venues[^\[]{0,40})",
+            user,
+            re.I,
+        )
+        extra = re.search(
+            r"\[(P\d+\.U\d+)\]([^\[]{0,80}additional time for travel between properties[^\[]{0,20})",
+            user,
+            re.I,
+        )
+        claims = []
+        if m45:
+            claims.append(
+                {
+                    "text": "Allow 30 to 45 minutes between venues.",
+                    "source": m45.group(1),
+                    "quote": "allow 30 to 45 minutes between venues",
+                }
+            )
+        if extra:
+            claims.append(
+                {
+                    "text": "Allow additional time for travel between properties.",
+                    "source": extra.group(1),
+                    "quote": "Allow additional time for travel between properties.",
+                }
+            )
+        assert claims, "expected venue-travel units in retrieved passages\n" + user[:800]
+        return json.dumps(
+            {
+                "answer": "Allow 30 to 45 minutes between venues, and additional time for travel between properties.",
+                "claims": claims,
+            }
+        )
+
+
+def test_venue_time_llm_does_not_surface_event_date_conflict(retriever, store):
+    a = ask(
+        VENUE_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_VenueTimeNova()),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    assert a.get("outcome_key") != "unresolved_contradiction"
+    lead = a.get("summary") or ""
+    assert "disagree" not in lead.lower()
+    assert not re.search(r"December\s*4|Dec\.?\s*4", lead)
+    assert not re.search(r"Nov(?:ember)?\.?\s*30", lead)
+    assert re.search(r"30", lead) and re.search(r"45|additional time", lead, re.I)
+    assert len(lead) < 400
+    assert not any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or [])
+
+
+def test_venue_time_extractive_is_not_a_date_conflict(retriever, store):
+    a = ask(
+        VENUE_Q,
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    assert a.get("outcome_key") != "unresolved_contradiction"
+    summary = a.get("summary") or ""
+    assert "disagree" not in summary.lower()
+    assert not re.search(r"December\s*4|Dec\.?\s*4", summary)
+    blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
+    assert re.search(r"30|45|additional time", blob, re.I)
+
+
+def test_venue_time_question_variants_are_not_date_conflicts(retriever, store):
+    for q in (
+        "how long between properties?",
+        "travel time between venues",
+        "How much time should I leave between re:Invent venues?",
+    ):
+        a = ask(q, PROFILE_GRANTEE_2026, mode="extractive", retriever=retriever, store=store)
+        assert a.get("outcome_key") != "unresolved_contradiction", q
+        assert not any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or []), q

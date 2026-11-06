@@ -41,20 +41,26 @@ _DEADLINE_CTX = re.compile(
     re.I,
 )
 
-_COVERAGE_Q = re.compile(r"\b(cover|covers|covered|coverage|benefits?)\b", re.I)
-_BENEFIT_RES = (
-    re.compile(r"A full conference pass to the Event you applied for", re.I),
-    re.compile(
-        r"Roundtrip flight between an airport near \(within 50 miles of\) the address you list "
-        r"in your application and the city of the Event(?:\s*\([\"']Event Location[\"']\))?",
-        re.I,
-    ),
-    re.compile(r"Hotel accommodations in Event Location during the Event", re.I),
-)
-_BENEFIT_INTRO = re.compile(
-    r"Participants of the Program will receive the following benefits\s*\([\"']Program Benefits[\"']\)\s*:",
+_DUMP_MARKERS = re.compile(
+    r"(limitation of liability|disclaimer|severability|you are not an employee|"
+    r"specially designated nationals|aggregate liability|section 1\.\d|"
+    r"these \"terms\"|terms & conditions|#{2,}|1\.\d\s+termination)",
     re.I,
 )
+
+
+def llm_answer_is_dump(text: str | None) -> bool:
+    """True when the model pasted retrieved passages instead of a short answer."""
+    s = (text or "").strip()
+    if not s:
+        return False
+    if len(s) > 650:
+        return True
+    if s.count("\n") >= 4:
+        return True
+    if _DUMP_MARKERS.search(s) and len(s) > 280:
+        return True
+    return False
 
 
 def _window_around(text: str, start: int, end: int, pad: int = 90) -> str:
@@ -125,44 +131,6 @@ def _phrase_from_source(claims: list[dict], src: dict, fact: tuple) -> str | Non
         if found:
             return found
     return phrase_for_date_fact(src.get("text") or "", fact)
-
-
-def extract_verified_benefits(claims: list[dict]) -> list[str]:
-    """Copy Program Benefits bullets that already appear in verified quotes/text."""
-    blob = " ".join(f"{c.get('quote') or ''} {c.get('text') or ''}" for c in claims or [])
-    found: list[str] = []
-    seen: set[str] = set()
-    for rx in _BENEFIT_RES:
-        m = rx.search(blob)
-        if not m:
-            continue
-        bit = re.sub(r"\s+", " ", m.group(0)).strip(" ;,.")
-        key = bit.lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        found.append(bit)
-    return found
-
-
-def coverage_lead(question: str, claims: list[dict]) -> str | None:
-    """Concise source-grounded grant-coverage answer from verified evidence only.
-
-    Used when the LLM summary is missing and extractive fallback would otherwise
-    dump long Terms excerpts as the primary answer. Phrases are copied from
-    verified claims; this is not a canned test-specific sentence.
-    """
-    if not claims or not _COVERAGE_Q.search(question or ""):
-        return None
-    bits = extract_verified_benefits(claims)
-    if len(bits) < 2:
-        return None
-    blob = " ".join(c.get("quote") or "" for c in claims)
-    intro_m = _BENEFIT_INTRO.search(blob)
-    if intro_m:
-        intro = re.sub(r"\s+", " ", intro_m.group(0)).strip()
-        return f"{intro} {'; '.join(bits)}."
-    return "Program Benefits: " + "; ".join(bits) + "."
 
 
 def dates_from_conflict_records(

@@ -1,4 +1,4 @@
-from app.services.present import conflict_lead_summary, conflicting_date_phrases, coverage_lead
+from app.services.present import conflict_lead_summary, conflicting_date_phrases, llm_answer_is_dump
 
 
 C13 = dict(
@@ -134,26 +134,21 @@ def test_conflict_lead_ignores_nov_29_start_date():
     assert "December" not in lead
 
 
-TERMS_DUMP = (
-    'These AWS All Builders Welcome Grant Program Terms & Conditions (these "Terms") contain the terms. '
-    'Participants of the Program will receive the following benefits ("Program Benefits"): '
-    "- A full conference pass to the Event you applied for; "
-    '- Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location"); and '
-    "- Hotel accommodations in Event Location during the Event."
-)
+def test_short_llm_answer_is_not_a_dump():
+    assert not llm_answer_is_dump(
+        "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    )
+    assert not llm_answer_is_dump(
+        "Allow 30 to 45 minutes between venues and extra time for travel between properties."
+    )
 
 
-def test_coverage_lead_extracts_verified_benefit_bullets():
-    claims = [
-        dict(
-            text=TERMS_DUMP,
-            quote=TERMS_DUMP,
-        )
-    ]
-    lead = coverage_lead("Please tell me: What does the All Builders Welcome Grant cover?", claims)
-    assert lead
-    assert "conference pass" in lead.lower()
-    assert "flight" in lead.lower()
-    assert "hotel" in lead.lower()
-    assert "These AWS All Builders Welcome" not in lead
-    assert coverage_lead("When is the deadline?", claims) is None
+def test_terms_passage_is_a_dump():
+    dump = (
+        "D. you have not previously accepted a grant to the Event you are applying for; "
+        "E. you are not an employee, intern, independent contractor, officer, director; "
+        "Limitation of Liability NEITHER WE NOR ANY OF OUR AFFILIATES WILL BE LIABLE. "
+        "Section 1.7 Termination Either you or we may terminate your participation."
+    )
+    assert llm_answer_is_dump(dump)
+    assert llm_answer_is_dump("x" * 700)

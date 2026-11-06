@@ -99,7 +99,7 @@ export default function MessageBubble({ role, text, answer, loading, error, onSu
       {narrative ? (
         <p className="whitespace-pre-wrap text-[15px] leading-relaxed text-ink">{narrative}</p>
       ) : isRefusalLike(answer) ? null : (
-        <p className="text-ink-500">No verified answer to show.</p>
+        <p className="text-ink-500">No short source-backed answer is available. Open View details for retrieved evidence, or try again.</p>
       )}
 
       {safety.length ? <ConflictCallout notes={safety} /> : null}
@@ -162,7 +162,7 @@ export default function MessageBubble({ role, text, answer, loading, error, onSu
               </dl>
               {answer.generator_error ? (
                 <p className="mt-2 rounded-md bg-amber-50 px-2 py-1 text-xs text-amber-900">
-                  Generation timed out or failed; fell back to extractive quotes.
+                  Generation timed out or failed. No passage dump was used as the answer.
                 </p>
               ) : null}
             </section>

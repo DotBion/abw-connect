@@ -64,3 +64,63 @@ def test_compatible_when_same_date():
     twin = dict(A11Y, id="twin", doc_id="other-official", text=FAQ["text"])
     res = resolve([FAQ, twin], "accessibility")
     assert res["outcome"] == "compatible"
+
+
+AGENDA = dict(
+    id="agenda",
+    doc_id="official/2026/agenda",
+    title="re:Invent 2026 Agenda",
+    section="Agenda",
+    source_type="official",
+    event_year=2026,
+    text=(
+        "Monday, November 30. Friday, December 4. "
+        "Sessions are held across all venues. Allow additional time for travel between properties."
+    ),
+)
+FAQ_ABOUT = dict(
+    id="faq-about",
+    doc_id="official/2026/faqs-about",
+    title="re:Invent 2026 FAQs — About the event",
+    section="About AWS re:Invent",
+    source_type="official",
+    event_year=2026,
+    text="Nov. 30 – Dec. 4 in Las Vegas, NV. The conference takes place across multiple venues.",
+)
+KNOW = dict(
+    id="know",
+    doc_id="official/2026/know-before-you-go",
+    title="Know before you go",
+    section="Plan your schedule",
+    source_type="official",
+    event_year=2026,
+    text="Sessions run across multiple Las Vegas properties, so check where yours are held and allow 30 to 45 minutes between venues.",
+)
+VENUE_Q = "How much time should I leave between re:Invent venues?"
+
+
+def test_venue_time_question_does_not_flag_event_week_dates():
+    res = resolve([AGENDA, FAQ_ABOUT, KNOW], "travel", question=VENUE_Q)
+    assert res["outcome"] != "unresolved_contradiction"
+    assert not any(p.get("outcome") == "unresolved_contradiction" for p in res["pairs"])
+
+
+def test_venue_time_question_variants_skip_date_clash():
+    for q in (
+        VENUE_Q,
+        "how long between properties?",
+        "travel time between venues",
+        "How much time should I leave between re:Invent venues?",
+    ):
+        res = resolve([AGENDA, FAQ_ABOUT], "travel", question=q)
+        assert res["outcome"] != "unresolved_contradiction", q
+
+
+def test_unslotted_agenda_dates_are_not_a_contradiction():
+    res = resolve([AGENDA, FAQ_ABOUT], "travel")
+    assert res["outcome"] != "unresolved_contradiction"
+
+
+def test_accessibility_deadline_still_conflicts_next_to_agenda_dates():
+    res = resolve([FAQ, A11Y, AGENDA], "accessibility", question="When is the deadline to request accessibility accommodations?")
+    assert res["outcome"] == "unresolved_contradiction"

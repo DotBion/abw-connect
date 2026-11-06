@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import MIN_SCORE, OFF_TOPIC_SCORE, DEFAULT_EVENT_YEAR
 from . import smalltalk
-from .generator import ExtractiveGenerator, get_generator, normalize_generated_claim, source_passage_id, unit_texts
+from .generator import get_generator, normalize_generated_claim, source_passage_id, unit_texts
 from .resolver import facts, resolve
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
@@ -25,7 +25,7 @@ _DOMAIN_STOP = {
     "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
-from .present import conflict_lead_summary, coverage_lead, phrase_for_date_fact
+from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
 from .verify import align_quote, verify, verify_summary
 
 OUTCOME_LABEL = {
@@ -349,7 +349,7 @@ def ask(
         return out
 
     topic, chunks = select_chunks(question, [dict(h) for h in hits])
-    res = resolve(chunks, topic)
+    res = resolve(chunks, topic, question=question)
     active = [c for c in chunks if c["id"] not in res["suppressed"]]
     # Official text that was suppressed only because of alumni never stays suppressed that way
     # (resolve already drops alumni). Keep official active always unless superseded.
@@ -362,8 +362,7 @@ def ask(
         raw = gen.claims(question, profile, active, history=history) if history else gen.claims(question, profile, active)
     except Exception as e:
         gen_error = f"{type(e).__name__}: {str(e)[:300]}"
-        gen = ExtractiveGenerator()
-        raw = gen.claims(question, profile, active)
+        raw = []
 
     raw = [normalize_generated_claim(cl) for cl in raw if isinstance(cl, dict)]
 
@@ -403,17 +402,6 @@ def ask(
                 raw.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="resolver"))
 
     claims, dropped = _collect_verified(raw, active, retriever)
-    if not claims and not isinstance(gen, ExtractiveGenerator):
-        fallback = ExtractiveGenerator()
-        extra = fallback.claims(question, profile, active)
-        more, more_dropped = _collect_verified(extra, active, retriever)
-        if more:
-            gen_error = (f"{gen_error}; " if gen_error else "") + (
-                "LLM produced no verified quotes; used retrieved source excerpts"
-            )
-            gen = fallback
-            claims = more
-            dropped.extend(more_dropped)
 
     summary = getattr(gen, "summary", None) if gen_error is None else None
     if res["outcome"] == "unresolved_contradiction" and claims:
@@ -428,16 +416,18 @@ def ask(
             {c["id"]: c for c in chunks},
         )
     elif summary:
-        ok, why = verify_summary(
-            summary,
-            [cl["quote"] for cl in claims],
-            [cl["text"] for cl in claims],
-        )
-        if not ok:
-            dropped.append(dict(text=summary, source="answer", quote="", reason=why))
+        if llm_answer_is_dump(summary):
+            dropped.append(dict(text=summary[:400], source="answer", quote="", reason="answer copied retrieved passages"))
             summary = None
-    if res["outcome"] != "unresolved_contradiction" and not summary and claims:
-        summary = coverage_lead(question, claims)
+        else:
+            ok, why = verify_summary(
+                summary,
+                [cl["quote"] for cl in claims],
+                [cl["text"] for cl in claims],
+            )
+            if not ok:
+                dropped.append(dict(text=summary, source="answer", quote="", reason=why))
+                summary = None
 
     notes = []
     by_id = {c["id"]: c for c in chunks}

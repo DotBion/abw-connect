@@ -192,19 +192,42 @@ def _clash(fa: set[tuple], fb: set[tuple]) -> list[tuple]:
     return out
 
 
-def resolve(chunks: list[dict], topic: str | None) -> dict[str, Any]:
+_DURATION_QUESTION = re.compile(
+    r"\b(how much time|how long|minutes|hours|leave between|between venues|"
+    r"between properties|travel time|time should i leave|shuttle)\b",
+    re.I,
+)
+_DATE_QUESTION = re.compile(r"\b(deadline|when is|what day|what date|which day)\b", re.I)
+
+
+def _question_skips_date_clash(question: str | None) -> bool:
+    """Travel-duration questions must not surface unrelated event-week dates as a conflict."""
+    q = question or ""
+    return bool(_DURATION_QUESTION.search(q) and not _DATE_QUESTION.search(q))
+
+
+def _date_only_clash(clash: list[tuple]) -> bool:
+    return bool(clash) and all(x[0] == "date" and y[0] == "date" for x, y in clash)
+
+
+def resolve(chunks: list[dict], topic: str | None, question: str | None = None) -> dict[str, Any]:
     """Return dict(outcome, pairs=[...], suppressed=set()).
 
     Official vs official clashes on the same slot → unresolved_contradiction.
     Alumni vs official clashes → alumni suppressed (never overrides).
     A later event_year official doc can supersede an earlier one if the text says so.
+
+    Calendar dates only conflict when both passages have a real named slot
+    (for example accessibility_request_deadline). Unslotted agenda/FAQ week
+    dates are not a contradiction, and duration questions never use date clashes.
     """
     result: dict[str, Any] = dict(outcome="compatible", pairs=[], suppressed=set(), edges_used=[])
     F = [facts(c.get("text") or "") for c in chunks]
-    slots = [
-        slot_of(" ".join(filter(None, [c.get("title"), c.get("section"), c.get("text")])) ) or topic
+    native_slots = [
+        slot_of(" ".join(filter(None, [c.get("title"), c.get("section"), c.get("text")])))
         for c in chunks
     ]
+    skip_dates = _question_skips_date_clash(question)
 
     for i, a in enumerate(chunks):
         for j in range(i + 1, len(chunks)):
@@ -213,14 +236,26 @@ def resolve(chunks: list[dict], topic: str | None) -> dict[str, Any]:
                 continue
             fa, fb = F[i], F[j]
             clash = _clash(fa, fb)
+            if skip_dates:
+                clash = [(x, y) for x, y in clash if not (x[0] == "date" and y[0] == "date")]
             if not clash:
                 continue
-            # Only treat as a conflict when the passages share a slot (or both look like deadlines).
-            sa, sb = slots[i], slots[j]
-            if sa and sb and sa != sb and not (
-                sa.endswith("_deadline") and sb.endswith("_deadline")
-            ):
-                continue
+            native_a, native_b = native_slots[i], native_slots[j]
+            if _date_only_clash(clash):
+                same_deadline = bool(
+                    native_a
+                    and native_b
+                    and str(native_a).endswith("_deadline")
+                    and str(native_b).endswith("_deadline")
+                )
+                if not same_deadline and (not native_a or not native_b or native_a != native_b):
+                    continue
+            else:
+                sa, sb = native_a or topic, native_b or topic
+                if sa and sb and sa != sb and not (
+                    str(sa).endswith("_deadline") and str(sb).endswith("_deadline")
+                ):
+                    continue
 
             a_off = a.get("source_type") == "official"
             b_off = b.get("source_type") == "official"

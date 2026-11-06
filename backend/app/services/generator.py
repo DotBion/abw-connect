@@ -12,32 +12,47 @@ import time
 from ..config import GENERATOR_MODE, LLM_TIMEOUT_S, use_aws
 from .llm import LLMClient, LLMError, get_llm
 from .textnorm import tokenize
+from .present import llm_answer_is_dump
 from .verify import align_quote
 from .index import EXPAND, STOP as INDEX_STOP
 
 SYSTEM = """You answer questions from AWS All Builders Welcome (ABW) grant recipients and alumni advisors.
 Use ONLY the numbered passages given. Output valid JSON only (no code fences, no commentary):
 {"answer": "...", "claims":[{"text": "...", "source": "P1.U3", "quote": "..."}]}
-"answer" is a direct answer to the question in one or two short sentences. It may only contain facts
-stated in your claims: no number, date, or time period that is not in a claim's quote.
-Use "answer": "" only with no claims. Write at most 10 claims, most important first.
+"answer" is the user-visible reply: one or two short sentences (under 400 characters) that
+directly answer the question. It may only contain facts stated in your claims: no number, date,
+or time period that is not in a claim's quote. Never paste passage text, Terms, disclaimers,
+section numbers, or multiple paragraphs into "answer". Evidence belongs only in claims.
+Use "answer": "" only with no claims. Write at most 8 claims, most important first, only those
+that actually answer this question.
 Rules:
 1. Each claim is one plain-English sentence addressed to the reader ("You may ...", "The grant covers ...").
 2. "quote" is copied EXACTLY, character for character, from the unit named in "source" (a contiguous substring).
    Copy the unit text as-is; do not rephrase, add labels like [P1.U3], or change punctuation.
-3. Every number and every time period in "text" (day, week, month, year, hour) must appear in its quote.
+3. "source" is only a passage id such as "P1.U3". Never put a JSON object, Python dict, or nested claim in "source".
+4. Every number and every time period in "text" (day, week, month, year, hour) must appear in its quote.
    Never convert periods: a day is not a week; keep the wording of deadlines.
-4. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
+5. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
    passages. If you cite them, the claim text must say it is personal experience.
-5. If official passages disagree, write a claim for EACH cited value; do not pick a winner.
-   The "answer" field must say the official sources disagree and include each cited value
-   (both dates, for example). Never lead with only one of the conflicting values.
-6. Never use outside knowledge. Only if NO passage states a rule relevant to the question, return {"answer": "", "claims": []}.
+6. If official passages disagree on the value the question asks about, write a claim for EACH cited value;
+   do not pick a winner. The "answer" field must say the official sources disagree and include each cited
+   value (both dates, for example). Never lead with only one of the conflicting values. Do not treat
+   unrelated dates in the same retrieved set as a disagreement about this question.
+7. Never use outside knowledge. Only if NO passage states a rule relevant to the question, return {"answer": "", "claims": []}.
 """
 
 NUDGE = (
     "Your previous reply was not valid JSON. Reply again with valid JSON only - no code fences - "
-    'exactly {"answer": "...", "claims": [...]}, at most 8 claims.'
+    'exactly {"answer": "...", "claims": [...]}, at most 8 claims. '
+    '"source" must be a passage id like P1.U3. "answer" is one or two short sentences, not copied passages.'
+)
+
+SHAPE_NUDGE = (
+    "Your previous JSON was unusable. Reply again with valid JSON only. "
+    '"answer" must be one or two short sentences under 400 characters that answer the question; '
+    "do not copy Terms, disclaimers, or passage text into answer. "
+    'Each claim "source" must be a passage id like "P1.U3" (never an object). '
+    "Include a verbatim quote substring from that unit. At most 8 claims, only facts that answer the question."
 )
 
 SOURCE_ID_RE = re.compile(r"P\d+\.U\d+", re.I)
@@ -236,10 +251,10 @@ class BedrockGenerator(Generator):
         deadline = time.time() + self.budget_s
         self.summary, self.attempts = None, []
         last_err = None
-        raw = ""
-        for attempt in (1, 2):
+        last_out = []
+        for attempt in (1, 2, 3):
             left = deadline - time.time()
-            if attempt == 2 and left < 3:
+            if attempt > 1 and left < 3:
                 break
             try:
                 raw = self.client.complete(msgs_system, user_text, timeout_s=max(left, 0.5))
@@ -254,15 +269,17 @@ class BedrockGenerator(Generator):
                 self.attempts.append(dict(attempt=attempt, ok=False, error=str(e)))
                 user_text = user + "\n\n" + NUDGE
                 continue
-            self.attempts.append(dict(attempt=attempt, ok=True, parsed=how))
-            self.summary = str(data.get("answer") or "").strip() or None
+            answer = str(data.get("answer") or "").strip()
             out = []
+            bad_source = False
             for c in data["claims"]:
                 if not isinstance(c, dict):
                     continue
                 cl = normalize_generated_claim(c)
                 quote = cl.get("quote") or ""
                 src = cl.get("source") or ""
+                if not SOURCE_ID_RE.fullmatch(src):
+                    bad_source = True
                 try:
                     pi = int(src.split(".")[0].lstrip("Pp")) - 1
                     page = chunks[pi].get("text") or ""
@@ -272,7 +289,22 @@ class BedrockGenerator(Generator):
                 except Exception:
                     pass
                 out.append(dict(text=cl.get("text") or "", source=src, quote=quote))
-            return out
+            dump = llm_answer_is_dump(answer)
+            usable = bool(out) and not bad_source
+            self.attempts.append(
+                dict(attempt=attempt, ok=usable and not dump, parsed=how, dump=dump, bad_source=bad_source)
+            )
+            if usable and answer and not dump:
+                self.summary = answer
+                return out
+            last_out = out if usable else last_out
+            last_err = LLMOutputError("answer missing, dumped passages, or source ids unusable")
+            user_text = user + "\n\n" + SHAPE_NUDGE
+            continue
+        if last_out:
+            # Verified-shaped claims without a short LLM answer: keep evidence, no passage dump.
+            self.summary = None
+            return last_out
         raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
 
 
