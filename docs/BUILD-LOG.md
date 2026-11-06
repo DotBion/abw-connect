@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F11 `17b43c7` plus F12 salvage/health-sha (PR #1). Live AWS at this writing is **`8d41fdf`**, not this head. Docs-only `31a2392` is not a code fix. **Not production-complete.**
+**Current branch head at time of this note:** `257e811` (PR #1), F12 on top of F11 `17b43c7`. Live AWS at this writing is **`8d41fdf`**, not this head. Docs-only `31a2392` is not a code fix. **Not production-complete.**
 
 How to read status:
 
@@ -141,7 +141,7 @@ Do not treat a mock pass as production-valid under Nova variation.
   - prior: PASS (qualifier may still drop “same Event”).
   - Incapacity probe: refused, 0 claims. Docs lack that policy → refuse rather than invent. Acceptable; not a grounded policy answer.
 - **Root cause / aha:** `8d41fdf` completeness is **not** a grant-green SHA. Suffix snap + rewrite recovered some three-benefit answers and still lost hotel/flight when those claims never verified; `short_answer` then narrowed. Empty LLM JSON (11/16) still hard-refused instead of binding short official bullets. Stricter distinctive checks stopped the student false-yes **and** refused a question the Terms do answer. Venue/year/dump/suite classes were never fixed on this SHA (that is F11, un-deployed). Scoring refusals as PASS hid student/elig gaps.
-- **Change (this commit, on top of F11):** (1) If LLM claims are empty and the error is not a timeout, bind **short** overlapping official units (≤400 chars, no `####`/dump markers) and rewrite the visible sentence from those verified units. Discard the dead LLM summary so it cannot be re-justified against unrelated salvage quotes. Timeout still refuses (no Terms dump). (2) `/api/health` `git_sha`: optional env `ABW_GIT_SHA` (hex only) or `_build_meta.py` stamped by `scripts/package_lambda.sh`. Not a secret; no IAM; missing stays `null`. (3) Retrieval `student`→university/eligibility. No canned grant line.
+- **Change (`257e811`, on top of F11):** (1) If LLM claims are empty and the error is not a timeout, bind **short** overlapping official units (≤400 chars, no `####`/dump markers) and rewrite the visible sentence from those verified units. Discard the dead LLM summary so it cannot be re-justified against unrelated salvage quotes. Timeout still refuses (no Terms dump). (2) `/api/health` `git_sha`: optional env `ABW_GIT_SHA` (hex only) or `_build_meta.py` stamped by `scripts/package_lambda.sh`. Not a secret; no IAM; missing stays `null`. (3) Retrieval `student`→university/eligibility. No canned grant line.
 - **Verification:** Mock — `test_llm_empty_claims_refuses_instead_of_dumping_terms` now asserts no dump and no hard refuse when short units exist; timeout test unchanged; `test_health_reports_git_sha_from_env`; student/suite/eligibility/year/venue tests from F11; eval **E16-students**. `pytest -q`: 118 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean.
 - **Status:** Mock-resolved. **Pending live** on a deploy of this branch. Live-confirmed identity for the failures above is **`8d41fdf`** only. F11 classes are still pending live.
 
