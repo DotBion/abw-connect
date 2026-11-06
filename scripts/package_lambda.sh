@@ -2,16 +2,25 @@
 # Build a Lambda zip of backend/ into a local, gitignored directory.
 # Does not upload, does not print or require AWS credentials, and does not
 # write account ids. See docs/AWS_DEPLOY.md for the env vars to set in Lambda.
+# Live runtime is Python 3.13; CI sets PYTHON=python3 (3.13). Prefer python3.13
+# locally when present. This script never changes Lambda configuration/env.
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 OUT_DIR="${1:-$ROOT/lambda-dist}"
 ZIP_NAME="${2:-abw-connect-backend.zip}"
+if [[ -z "${PYTHON:-}" ]]; then
+  if command -v python3.13 >/dev/null 2>&1; then
+    PYTHON=python3.13
+  else
+    PYTHON=python3
+  fi
+fi
 STAGE="$(mktemp -d)"
 cleanup() { rm -rf "$STAGE"; }
 trap cleanup EXIT
 
 mkdir -p "$OUT_DIR"
-python3 -m pip install -q -r "$ROOT/backend/requirements.txt" -t "$STAGE"
+"$PYTHON" -m pip install -q -r "$ROOT/backend/requirements.txt" -t "$STAGE"
 cp -R "$ROOT/backend/app" "$STAGE/app"
 # Keep the bundle small: skip bytecode and tests.
 find "$STAGE" -type d -name "__pycache__" -prune -exec rm -rf {} +

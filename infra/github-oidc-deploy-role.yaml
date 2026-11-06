@@ -1,0 +1,144 @@
+AWSTemplateFormatVersion: "2010-09-09"
+Description: >
+  One-time GitHub Actions OIDC provider (optional) and least-privilege deploy role
+  for ABW Connect. Trust is limited to repo DotBion/abw-connect and the GitHub
+  Environment named production. The role may update Lambda function code and
+  Amplify static zip deployments only. It cannot change Lambda environment,
+  Amplify branch/app settings (basic auth), API Gateway CORS, DynamoDB, Bedrock,
+  or IAM. Do not attach long-lived access keys to GitHub.
+
+Parameters:
+  GitHubOrg:
+    Type: String
+    Default: DotBion
+  RepositoryName:
+    Type: String
+    Default: abw-connect
+  GitHubEnvironment:
+    Type: String
+    Default: production
+  RoleName:
+    Type: String
+    Default: abw-connect-github-deploy
+  LambdaFunctionName:
+    Type: String
+    Default: abw-connect-api
+  AmplifyAppId:
+    Type: String
+    Default: d3ro9bqm96vlzx
+  AmplifyBranchName:
+    Type: String
+    Default: main
+  CreateOIDCProvider:
+    Type: String
+    Default: "true"
+    AllowedValues: ["true", "false"]
+  OIDCProviderArn:
+    Type: String
+    Default: ""
+    Description: Required when CreateOIDCProvider is false (existing account provider).
+
+Conditions:
+  CreateOIDCProvider: !Equals [!Ref CreateOIDCProvider, "true"]
+
+Resources:
+  GitHubOidcProvider:
+    Type: AWS::IAM::OIDCProvider
+    Condition: CreateOIDCProvider
+    Properties:
+      Url: https://token.actions.githubusercontent.com
+      ClientIdList:
+        - sts.amazonaws.com
+      # AWS no longer relies on this thumbprint for GitHub; CloudFormation still requires a value.
+      ThumbprintList:
+        - ffffffffffffffffffffffffffffffffffffffff
+      Tags:
+        - Key: Application
+          Value: abw-connect
+        - Key: Purpose
+          Value: github-actions-oidc
+
+  GitHubDeployRole:
+    Type: AWS::IAM::Role
+    Properties:
+      RoleName: !Ref RoleName
+      Description: GitHub Actions OIDC deploy role for ABW Connect Lambda code + Amplify zip
+      MaxSessionDuration: 3600
+      AssumeRolePolicyDocument:
+        Version: "2012-10-17"
+        Statement:
+          - Sid: GitHubActionsEnvironmentProduction
+            Effect: Allow
+            Action: sts:AssumeRoleWithWebIdentity
+            Principal:
+              Federated: !If
+                - CreateOIDCProvider
+                - !Ref GitHubOidcProvider
+                - !Ref OIDCProviderArn
+            Condition:
+              StringEquals:
+                token.actions.githubusercontent.com:aud: sts.amazonaws.com
+                token.actions.githubusercontent.com:sub: !Sub repo:${GitHubOrg}/${RepositoryName}:environment:${GitHubEnvironment}
+      Policies:
+        - PolicyName: AbwConnectGitHubDeployAppOnly
+          PolicyDocument:
+            Version: "2012-10-17"
+            Statement:
+              - Sid: LambdaCodeAndObserve
+                Effect: Allow
+                Action:
+                  - lambda:UpdateFunctionCode
+                  - lambda:GetFunction
+                  - lambda:GetFunctionConfiguration
+                  - lambda:ListTags
+                  - lambda:TagResource
+                Resource: !Sub arn:aws:lambda:${AWS::Region}:${AWS::AccountId}:function:${LambdaFunctionName}
+              - Sid: AmplifyStaticZip
+                Effect: Allow
+                Action:
+                  - amplify:CreateDeployment
+                  - amplify:StartDeployment
+                  - amplify:GetJob
+                  - amplify:ListJobs
+                Resource:
+                  - !Sub arn:aws:amplify:${AWS::Region}:${AWS::AccountId}:apps/${AmplifyAppId}
+                  - !Sub arn:aws:amplify:${AWS::Region}:${AWS::AccountId}:apps/${AmplifyAppId}/*
+              - Sid: DenyConfigAndDataPlane
+                Effect: Deny
+                Action:
+                  - lambda:UpdateFunctionConfiguration
+                  - lambda:DeleteFunction
+                  - amplify:UpdateApp
+                  - amplify:UpdateBranch
+                  - amplify:DeleteApp
+                  - amplify:DeleteBranch
+                  - dynamodb:*
+                  - bedrock:*
+                  - s3:*
+                  - apigateway:*
+                  - execute-api:*
+                  - cognito-idp:*
+                  - iam:*
+                  - secretsmanager:*
+                  - ssm:*
+                  - kms:*
+                Resource: "*"
+      Tags:
+        - Key: Application
+          Value: abw-connect
+        - Key: Purpose
+          Value: github-actions-oidc-deploy
+
+Outputs:
+  DeployRoleArn:
+    Description: Set this value as the GitHub Environment secret AWS_DEPLOY_ROLE_ARN
+    Value: !GetAtt GitHubDeployRole.Arn
+  DeployRoleName:
+    Value: !Ref GitHubDeployRole
+  OidcProviderArn:
+    Value: !If
+      - CreateOIDCProvider
+      - !Ref GitHubOidcProvider
+      - !Ref OIDCProviderArn
+  TrustedSubject:
+    Value: !Sub repo:${GitHubOrg}/${RepositoryName}:environment:${GitHubEnvironment}

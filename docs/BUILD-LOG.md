@@ -135,4 +135,4 @@ Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live
 - Treating every date in the retrieved set as a conflict for the current question.
 - Calling mock-green “production-valid” without a fresh live batch on that commit.
 
-`docs/HLD.md` still mentions extractive timeout fallback; that path was removed for LLM mode in `7450b56`. Prefer this journal + `ask.py` / `generator.py` over that HLD line until the HLD is updated.
+`docs/HLD.md` no longer describes extractive timeout fallback; that path was removed for LLM mode in `7450b56`. Live-confirmed snapshot in this journal remains `7450b56`. PR #1 quality-code `ad4808f` is not claimed live by the GitHub OIDC deploy work; see [GITHUB_AWS_DEPLOY.md](./GITHUB_AWS_DEPLOY.md).

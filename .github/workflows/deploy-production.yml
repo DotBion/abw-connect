@@ -1,0 +1,191 @@
+name: Deploy production
+
+on:
+  workflow_dispatch:
+    inputs:
+      apply:
+        description: Update live Lambda code and Amplify zip. Leave unchecked for build-only dry-run.
+        type: boolean
+        default: false
+      first_bootstrap:
+        description: Allow apply without expected_source_commit (first live tag only).
+        type: boolean
+        default: false
+      expected_source_commit:
+        description: SHA that must match this checkout on apply (optional on dry-run).
+        type: string
+        required: false
+        default: ""
+
+permissions:
+  contents: read
+
+concurrency:
+  group: production-deploy
+  cancel-in-progress: false
+
+jobs:
+  build:
+    name: Verify SHA, test, and package
+    runs-on: ubuntu-latest
+    outputs:
+      source_commit: ${{ steps.sha.outputs.source_commit }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - id: sha
+        name: Record checkout SHA
+        run: |
+          SHA="$(git rev-parse HEAD)"
+          echo "source_commit=${SHA}" >> "$GITHUB_OUTPUT"
+          echo "Deploy snapshot SHA ${SHA}"
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+
+      - name: Install backend
+        run: pip install -r backend/requirements.txt
+
+      - name: Pytest
+        run: pytest -q
+
+      - name: Evals (mock)
+        run: PYTHONPATH=backend python -m evals.run_evals
+
+      - name: Gate SHA
+        env:
+          APPLY: ${{ inputs.apply }}
+          FIRST_BOOTSTRAP: ${{ inputs.first_bootstrap }}
+          EXPECTED: ${{ inputs.expected_source_commit }}
+          SHA: ${{ steps.sha.outputs.source_commit }}
+        run: |
+          ARGS=(--gate-only --source-commit "$SHA")
+          if [[ "$APPLY" == "true" ]]; then ARGS+=(--apply); fi
+          if [[ "$FIRST_BOOTSTRAP" == "true" ]]; then ARGS+=(--first-bootstrap); fi
+          if [[ -n "$EXPECTED" ]]; then ARGS+=(--expected-source-commit "$EXPECTED"); fi
+          python scripts/deploy_abw_connect_aws.py "${ARGS[@]}"
+
+      - name: Package Lambda (python3.13, no upload)
+        env:
+          PYTHON: python3
+        run: bash scripts/package_lambda.sh
+
+      - name: Frontend tests
+        working-directory: frontend
+        run: npm ci && npm test
+
+      - name: Package frontend static export
+        env:
+          ABW_API_BASE_URL: ${{ vars.ABW_API_BASE_URL }}
+          APPLY: ${{ inputs.apply }}
+        run: |
+          if [[ -z "$ABW_API_BASE_URL" && "$APPLY" == "true" ]]; then
+            echo "ABW_API_BASE_URL repository/environment variable is required for apply" >&2
+            exit 1
+          fi
+          if [[ -z "$ABW_API_BASE_URL" ]]; then
+            echo "ABW_API_BASE_URL unset; dry-run frontend build uses http://localhost:8000 (not for live)"
+            export NEXT_PUBLIC_API_URL="http://localhost:8000"
+          else
+            export NEXT_PUBLIC_API_URL="$ABW_API_BASE_URL"
+          fi
+          bash scripts/package_frontend.sh
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: abw-connect-deploy-${{ steps.sha.outputs.source_commit }}
+          path: |
+            lambda-dist/abw-connect-backend.zip
+            amplify-dist/frontend.zip
+          if-no-files-found: error
+          retention-days: 7
+
+      - name: Dry-run summary
+        if: ${{ inputs.apply != true && inputs.apply != 'true' }}
+        env:
+          SHA: ${{ steps.sha.outputs.source_commit }}
+        run: |
+          echo "Build-only dry-run for ${SHA}. Live Lambda/Amplify were not updated."
+          echo "No AWS credentials used. Re-run with apply=true after GitHub Environment approval."
+
+  deploy:
+    name: Apply to production
+    needs: build
+    if: ${{ inputs.apply == true || inputs.apply == 'true' }}
+    runs-on: ubuntu-latest
+    environment: production
+    permissions:
+      contents: write
+      id-token: write
+    env:
+      AWS_REGION: ${{ vars.AWS_REGION || 'us-east-1' }}
+      ABW_API_BASE_URL: ${{ vars.ABW_API_BASE_URL }}
+      ABW_FRONTEND_URL: ${{ vars.ABW_FRONTEND_URL || 'https://main.d3ro9bqm96vlzx.amplifyapp.com' }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+
+      - name: Install boto3
+        run: pip install -r backend/requirements.txt
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: abw-connect-deploy-${{ needs.build.outputs.source_commit }}
+          path: artifacts
+
+      - name: Configure AWS credentials (OIDC)
+        uses: aws-actions/configure-aws-credentials@v4
+        with:
+          role-to-assume: ${{ secrets.AWS_DEPLOY_ROLE_ARN }}
+          aws-region: ${{ env.AWS_REGION }}
+          mask-aws-account-id: true
+
+      - name: Apply Lambda code + Amplify zip + smoke
+        env:
+          SHA: ${{ needs.build.outputs.source_commit }}
+          EXPECTED: ${{ inputs.expected_source_commit }}
+          FIRST_BOOTSTRAP: ${{ inputs.first_bootstrap }}
+        run: |
+          LAMBDA_ZIP="$(find artifacts -name 'abw-connect-backend.zip' | head -n 1)"
+          FRONT_ZIP="$(find artifacts -name 'frontend.zip' | head -n 1)"
+          ARGS=(
+            --apply
+            --source-commit "$SHA"
+            --lambda-zip "$LAMBDA_ZIP"
+            --frontend-zip "$FRONT_ZIP"
+            --api-base-url "$ABW_API_BASE_URL"
+            --frontend-url "$ABW_FRONTEND_URL"
+            --region "$AWS_REGION"
+          )
+          if [[ "$FIRST_BOOTSTRAP" == "true" ]]; then ARGS+=(--first-bootstrap); fi
+          if [[ -n "$EXPECTED" ]]; then ARGS+=(--expected-source-commit "$EXPECTED"); fi
+          python scripts/deploy_abw_connect_aws.py "${ARGS[@]}"
+
+      - name: Tag observed live SHA
+        env:
+          SHA: ${{ needs.build.outputs.source_commit }}
+        run: |
+          TAG="aws-live/${SHA}"
+          git config user.name "github-actions"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if git rev-parse "$TAG" >/dev/null 2>&1; then
+            echo "git tag ${TAG} already exists"
+          else
+            git tag -a "$TAG" -m "ABW Connect production snapshot ${SHA}"
+            git push origin "$TAG"
+          fi
+          echo "Tagged ${TAG}. This is an observed snapshot, not a KB/data-plane change."

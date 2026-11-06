@@ -29,6 +29,7 @@ cd frontend && npm install && npm run dev
 - [API](docs/API.md)
 - [Local setup](docs/LOCAL_SETUP.md)
 - [AWS deployment](docs/AWS_DEPLOY.md)
+- [GitHub Actions OIDC deploy](docs/GITHUB_AWS_DEPLOY.md)
 - [Knowledge base sources](docs/KB_SOURCES.md)
 
 ## Tests
@@ -48,5 +49,6 @@ kb/           Markdown sources + Bedrock metadata sidecars
 tests/        API, unit, integration
 evals/        Per-item and multi-turn cases
 docs/         HLD, API, local setup, AWS deploy
-scripts/      Upload kb/ to S3 and start a KB ingestion job
+scripts/      KB upload (separate) and GitHub OIDC deploy helpers (no keys)
+.github/      PR CI + protected production dry-run/apply workflows
 ```
