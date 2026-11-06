@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F15 on PR #1 (`cursor/abw-connect-mvp-50e0`), following live-failed F14 `68dd830` / pin `93e1249`. Live AWS **`68dd830` is blob-proven and NOT production-valid**. Packaging remains live-confirmed from `30d420e`. **This F15 head is mock-resolved only — not live validated.**
+**Current branch head at time of this note:** F15 code `9f554ba` (`9f554baa70b68d68fae54dd5a98c77e0cc36c009`) on PR #1, following live-failed F14 `68dd830` / pin `93e1249`. Live AWS **`68dd830` is blob-proven and NOT production-valid**. Packaging remains live-confirmed from `30d420e`. **F15 is mock-resolved only — not live validated.**
 
 How to read status:
 
@@ -189,7 +189,7 @@ Do not treat a mock pass as production-valid under Nova variation.
 | student1/2 | refuse, empty “Here's what I can answer:” | Terms retrieved. Claim “Students can apply” vs Application Period quote → not entailed. Salvage empty (fat eligibility blob). Must not blanket yes; bind A (21) + B (university student) and answer conditionally. |
 | elig_01 | refuse; missing_age_21 | D–I claims quoted from D onward, not entailed. Age 21 never bound. Fat A–I unit skipped at >400. |
 
-#### Change (this F15 head)
+#### Change (`9f554ba`)
 
 1. **S3 doc ids:** `canonical_doc_id()` maps `s3://bucket/kb/official/2026/foo.md#N` onto local `official/2026/foo` so tests (and any host that still has kb/) can `document_text`. Live Lambda still has no kb in the zip — recovery cannot depend on full-doc remap.
 2. **Intent top-up:** Program Benefits means roundtrip **or** (pass+flight) **or** (flight+hotel), not “pass and hotel-transfer” in a registration FAQ. Duration top-up requires the word **additional**, not merely “properties” (getting-around shuttles).
