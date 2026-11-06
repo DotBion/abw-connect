@@ -417,6 +417,12 @@ class _DumpAnswerNova:
     name = "fake-nova-dump"
 
     def complete(self, system, user, **k):
+        if "Verified source quotes" in user:
+            return json.dumps(
+                {
+                    "answer": "Program Benefits include a conference pass, a roundtrip flight, and hotel accommodations."
+                }
+            )
         m = re.search(
             r"\[(P\d+\.U\d+)\] (Participants of the Program will receive the following benefits "
             r'\("Program Benefits"\):)',
@@ -543,3 +549,171 @@ def test_venue_time_question_variants_are_not_date_conflicts(retriever, store):
         a = ask(q, PROFILE_GRANTEE_2026, mode="extractive", retriever=retriever, store=store)
         assert a.get("outcome_key") != "unresolved_contradiction", q
         assert not any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or []), q
+
+
+class _VenueBadSourceEveryRetry:
+    """Live venue_04: document title as source on every retry, quote still in the passage."""
+
+    name = "fake-nova-venue-bad-source"
+    calls = 0
+
+    def complete(self, system, user, **k):
+        self.calls += 1
+        if "Verified source quotes" in user:
+            return json.dumps({"answer": "Allow 30 to 45 minutes between venues."})
+        m45 = re.search(r"30 to 45 minutes between venues", user, re.I)
+        extra = re.search(r"additional time for travel between properties", user, re.I)
+        assert m45 or extra, user[:800]
+        quote = "allow 30 to 45 minutes between venues" if m45 else "Allow additional time for travel between properties."
+        return json.dumps(
+            {
+                "answer": "Allow 30 to 45 minutes between venues.",
+                "claims": [
+                    {
+                        "text": "Allow 30 to 45 minutes between venues.",
+                        "source": "Know before you go",
+                        "quote": quote,
+                    }
+                ],
+            }
+        )
+
+
+def test_venue_bad_source_every_retry_still_answers(retriever, store):
+    client = _VenueBadSourceEveryRetry()
+    a = ask(
+        VENUE_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=client),
+    )
+    assert a["refused"] is False, (a.get("dropped"), a.get("generator_error"), a.get("llm_attempts"))
+    lead = a.get("summary") or ""
+    assert re.search(r"30|45|additional time", lead, re.I)
+    assert "disagree" not in lead.lower()
+    assert client.calls >= 1
+    canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    assert lead.strip() != canned
+
+
+class _LiveQuoteMismatchNova:
+    """Passage-only id P1 plus curly quotes and a source-label prefix — live quote mismatch shape."""
+
+    name = "fake-nova-quote-mismatch"
+
+    def complete(self, system, user, **k):
+        m = re.search(
+            r"\[P(\d+)\.U\d+\] (Participants of the Program will receive the following benefits "
+            r'\("Program Benefits"\):)',
+            user,
+        )
+        assert m, "expected Program Benefits unit"
+        pn = m.group(1)
+        quote = (
+            f"[P{pn}] Participants of the Program will receive the following benefits "
+            "(\u201cProgram Benefits\u201d):"
+        )
+        return json.dumps(
+            {
+                "answer": "The grant covers Program Benefits including a conference pass, flight, and hotel.",
+                "claims": [
+                    {
+                        "text": "The grant covers Program Benefits including a conference pass, flight, and hotel.",
+                        "source": f"P{pn}",
+                        "quote": quote,
+                    }
+                ],
+            }
+        )
+
+
+def test_live_quote_mismatch_p_only_and_curly_quotes_still_verifies(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_LiveQuoteMismatchNova()),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    assert a["claims"]
+    summary = a.get("summary") or ""
+    assert summary
+    assert re.search(r"pass|flight|hotel|benefits", summary, re.I)
+    assert "Limitation of Liability" not in summary
+
+
+class _EmptyAnswerWithClaimsNova:
+    """Live empty_summary: verified claims, blank answer on every main attempt."""
+
+    name = "fake-nova-empty-answer"
+
+    def complete(self, system, user, **k):
+        if "Verified source quotes" in user:
+            return json.dumps(
+                {"answer": "The program includes a conference pass, roundtrip flight, and hotel accommodations."}
+            )
+        m = re.search(
+            r"\[(P\d+\.U\d+)\] (Participants of the Program will receive the following benefits "
+            r'\("Program Benefits"\):)',
+            user,
+        )
+        assert m, "expected Program Benefits unit"
+        return json.dumps(
+            {
+                "answer": "",
+                "claims": [
+                    {
+                        "text": "The grant covers Program Benefits: a conference pass, roundtrip flight, and hotel.",
+                        "source": m.group(1),
+                        "quote": m.group(2),
+                    }
+                ],
+            }
+        )
+
+
+def test_empty_llm_answer_recovers_short_summary_from_verified_quotes(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_EmptyAnswerWithClaimsNova()),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    summary = a.get("summary") or ""
+    assert summary
+    assert re.search(r"conference pass|flight|hotel", summary, re.I)
+    assert len(summary) < 400
+    canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    assert summary.strip() != canned
+
+
+def test_natural_grant_wording_is_not_no_support(retriever, store):
+    for q in (
+        "What's included in the ABW grant?",
+        "Does the All Builders Welcome Grant pay for airfare and lodging?",
+        "Will ABW cover my flight and hotel?",
+        "Please tell me: What does the All Builders Welcome Grant cover?",
+    ):
+        a = ask(q, PROFILE_GRANTEE_2026, mode="extractive", retriever=retriever, store=store)
+        assert a.get("refusal_reason") != "no_support", (q, a.get("refusal"), a.get("message"))
+        assert a.get("refused") is False, (q, a.get("kind"), a.get("refusal"))
+        blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
+        assert re.search(r"pass|flight|hotel|benefit", blob, re.I), q
+
+
+def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):
+    a = ask(
+        "What's the best pizza topping?",
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    assert a.get("kind") == "off_topic" or a.get("refused") is True
+    blob = (a.get("summary") or "") + " ".join(c.get("text") or "" for c in a.get("claims") or [])
+    assert "conference pass" not in blob.lower()
+    assert "Limitation of Liability" not in blob

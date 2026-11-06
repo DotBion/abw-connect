@@ -2,7 +2,16 @@
 from pathlib import Path
 
 from app.services.ask import _collect_verified
-from app.services.generator import normalize_generated_claim, parse_llm_json, source_passage_id
+import json
+
+from app.services.generator import (
+    BedrockGenerator,
+    assign_source_from_quote,
+    bind_claim_source,
+    normalize_generated_claim,
+    parse_llm_json,
+    source_passage_id,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMS_PAGE = (ROOT / "kb/official/2026/abw-terms.md").read_text()
@@ -81,6 +90,8 @@ def test_source_passage_id_from_nested_dict_and_repr():
     assert source_passage_id({"source": "P2.U3", "quote": ""}) == "P2.U3"
     assert source_passage_id(F1_HOTEL["source"]) == "P4.U0"
     assert source_passage_id("not a passage") is None
+    assert source_passage_id("P1") == "P1.U0"
+    assert source_passage_id("[P3.U2]") == "P3.U2"
 
 
 def test_parse_llm_json_normalizes_nested_source_object():
@@ -121,6 +132,63 @@ def test_collect_verified_recovers_f1_claims_when_p_index_is_out_of_range():
     assert "Roundtrip flight" in blob
     assert "Hotel accommodations" in blob
     assert len(claims) == 3
+
+
+class _TitleSourceNova:
+    name = "fake-title-source"
+
+    def complete(self, system, user, **k):
+        return json.dumps(
+            {
+                "answer": "Allow 30 to 45 minutes between venues.",
+                "claims": [
+                    {
+                        "text": "Allow 30 to 45 minutes between venues.",
+                        "source": "Know before you go",
+                        "quote": "allow 30 to 45 minutes between venues",
+                    }
+                ],
+            }
+        )
+
+
+def test_title_source_does_not_discard_the_whole_llm_attempt():
+    """Live venue_04: every retry used a document title as source; keep the claims."""
+    page = (
+        "Sessions run across multiple Las Vegas properties, so check where yours are held "
+        "and allow 30 to 45 minutes between venues."
+    )
+    gen = BedrockGenerator(client=_TitleSourceNova())
+    out = gen.claims(
+        "How much time should I leave between re:Invent venues?",
+        {"event_year": 2026, "role": "grantee"},
+        [_chunk(page, doc_id="official/2026/know-before-you-go")],
+    )
+    assert out, gen.attempts
+    assert source_passage_id(out[0]["source"]) == "P1.U0"
+    assert gen.summary
+    assert "30" in gen.summary
+    assert all(a.get("ok") for a in gen.attempts)
+
+
+def test_bind_claim_source_recovers_passage_id_from_document_title():
+    """Live venue_04: Nova used the doc title as source; quote still in the passage."""
+    chunk = _chunk(
+        "Sessions run across multiple Las Vegas properties, so check where yours are held "
+        "and allow 30 to 45 minutes between venues.",
+        doc_id="official/2026/know-before-you-go",
+    )
+    chunk["title"] = "Know before you go"
+    cl = bind_claim_source(
+        {
+            "text": "Allow 30 to 45 minutes between venues.",
+            "source": "Know before you go",
+            "quote": "allow 30 to 45 minutes between venues",
+        },
+        [chunk],
+    )
+    assert cl["source"] == "P1.U0"
+    assert assign_source_from_quote("allow 30 to 45 minutes between venues", [chunk]) == "P1.U0"
 
 
 def test_collect_verified_recovers_unknown_source_by_aligning_quote():

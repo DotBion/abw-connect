@@ -51,11 +51,17 @@ SHAPE_NUDGE = (
     "Your previous JSON was unusable. Reply again with valid JSON only. "
     '"answer" must be one or two short sentences under 400 characters that answer the question; '
     "do not copy Terms, disclaimers, or passage text into answer. "
-    'Each claim "source" must be a passage id like "P1.U3" (never an object). '
+    'Each claim "source" must be a passage id like "P1.U3" (never an object or document title). '
     "Include a verbatim quote substring from that unit. At most 8 claims, only facts that answer the question."
 )
 
-SOURCE_ID_RE = re.compile(r"P\d+\.U\d+", re.I)
+ANSWER_ONLY_SYSTEM = """You write a short user-visible answer from verified quotes only. Output JSON only:
+{"answer": "..."}
+The answer is one or two short sentences (under 400 characters) that directly answer the question.
+Use only facts in the quotes. Do not copy the quotes as a document dump. Do not invent numbers, dates, or benefits that are not in the quotes.
+"""
+
+SOURCE_ID_RE = re.compile(r"P\s*(\d+)(?:\s*[.]\s*U\s*(\d+))?", re.I)
 
 
 class LLMOutputError(ValueError):
@@ -86,7 +92,10 @@ def _maybe_mapping(value):
 
 
 def source_passage_id(raw) -> str | None:
-    """Return P{n}.U{m} from a source field, nested dict, or stringified repaired claim."""
+    """Return P{n}.U{m} from a source field, nested dict, or stringified repaired claim.
+
+    Accepts P1.U3, P1, [P1.U0], and passage-only ids (unit defaults to 0).
+    """
     if raw is None:
         return None
     if isinstance(raw, dict):
@@ -97,7 +106,9 @@ def source_passage_id(raw) -> str | None:
         if found:
             return found
     m = SOURCE_ID_RE.search(str(raw))
-    return m.group(0) if m else None
+    if not m:
+        return None
+    return f"P{int(m.group(1))}.U{int(m.group(2) or 0)}"
 
 
 def normalize_generated_claim(cl) -> dict:
@@ -121,6 +132,36 @@ def normalize_generated_claim(cl) -> dict:
         quote = text
     out = dict(text=str(text or ""), source=sid or (str(src_raw).strip() if src_raw is not None else ""), quote=str(quote or ""))
     out.update(extra)
+    return out
+
+
+def assign_source_from_quote(quote: str, chunks: list) -> str | None:
+    """If the model named a title instead of P{n}.U{m}, bind the quote to a passage."""
+    if not quote or not chunks:
+        return None
+    for pi, chunk in enumerate(chunks):
+        page = chunk.get("text") or ""
+        snapped, _ = align_quote(quote, page)
+        if not snapped:
+            continue
+        for ui, t in unit_texts(chunk):
+            hit, _ = align_quote(quote, t)
+            if hit:
+                return f"P{pi + 1}.U{ui}"
+        return f"P{pi + 1}.U0"
+    return None
+
+
+def bind_claim_source(cl, chunks: list | None = None) -> dict:
+    """Normalize nested sources and recover P-ids from quotes when the id is a title."""
+    out = normalize_generated_claim(cl)
+    sid = source_passage_id(out.get("source"))
+    if sid:
+        out["source"] = sid
+        return out
+    assigned = assign_source_from_quote(out.get("quote") or "", chunks or [])
+    if assigned:
+        out["source"] = assigned
     return out
 
 
@@ -271,15 +312,15 @@ class BedrockGenerator(Generator):
                 continue
             answer = str(data.get("answer") or "").strip()
             out = []
-            bad_source = False
+            recovered_source = False
             for c in data["claims"]:
                 if not isinstance(c, dict):
                     continue
-                cl = normalize_generated_claim(c)
+                cl = bind_claim_source(c, chunks)
                 quote = cl.get("quote") or ""
                 src = cl.get("source") or ""
-                if not SOURCE_ID_RE.fullmatch(src):
-                    bad_source = True
+                if source_passage_id(src) and not SOURCE_ID_RE.search(str(c.get("source") or "")):
+                    recovered_source = True
                 try:
                     pi = int(src.split(".")[0].lstrip("Pp")) - 1
                     page = chunks[pi].get("text") or ""
@@ -290,22 +331,62 @@ class BedrockGenerator(Generator):
                     pass
                 out.append(dict(text=cl.get("text") or "", source=src, quote=quote))
             dump = llm_answer_is_dump(answer)
-            usable = bool(out) and not bad_source
             self.attempts.append(
-                dict(attempt=attempt, ok=usable and not dump, parsed=how, dump=dump, bad_source=bad_source)
+                dict(
+                    attempt=attempt,
+                    ok=bool(out) and not dump,
+                    parsed=how,
+                    dump=dump,
+                    recovered_source=recovered_source,
+                )
             )
-            if usable and answer and not dump:
+            if out and answer and not dump:
                 self.summary = answer
                 return out
-            last_out = out if usable else last_out
+            if out:
+                last_out = out
+                if answer and not dump:
+                    self.summary = answer
             last_err = LLMOutputError("answer missing, dumped passages, or source ids unusable")
             user_text = user + "\n\n" + SHAPE_NUDGE
             continue
         if last_out:
-            # Verified-shaped claims without a short LLM answer: keep evidence, no passage dump.
-            self.summary = None
+            # Claims recovered; a missing/dump answer is filled later from verified quotes.
             return last_out
         raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
+
+    def short_answer(self, question: str, quotes: list[str], timeout_s: float | None = None) -> str | None:
+        """One extra LLM turn: write a short answer from already-verified quotes only."""
+        quotes = [q for q in quotes if (q or "").strip()]
+        if not question or not quotes:
+            return None
+        body = "\n".join(f"- {q.strip()}" for q in quotes[:8])
+        user = f"Question: {question}\n\nVerified source quotes:\n{body}\n"
+        left = timeout_s if timeout_s is not None else min(8.0, max(self.budget_s, 3.0))
+        raw = self.client.complete(ANSWER_ONLY_SYSTEM, user, timeout_s=max(left, 0.5), max_tokens=400)
+        txt = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw or "", flags=re.S)
+        i = txt.find("{")
+        if i < 0:
+            return None
+        body_json = txt[i:]
+        j = body_json.rfind("}")
+        data = None
+        try:
+            data = json.loads(body_json[: j + 1]) if j >= 0 else None
+        except (json.JSONDecodeError, TypeError, ValueError):
+            try:
+                import json_repair
+
+                data = json_repair.loads(body_json)
+            except Exception:
+                return None
+        if not isinstance(data, dict):
+            return None
+        answer = str(data.get("answer") or "").strip()
+        if not answer or llm_answer_is_dump(answer):
+            return None
+        self.attempts.append(dict(attempt="short_answer", ok=True, parsed="answer_only"))
+        return answer
 
 
 def get_generator(mode: str | None = None, llm: LLMClient | None = None) -> Generator:

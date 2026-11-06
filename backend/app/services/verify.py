@@ -84,6 +84,22 @@ def _strip_source_prefix(toks: list[tuple[str, int, int]]) -> list[tuple[str, in
     return toks[i:]
 
 
+def _strip_source_suffix(toks: list[tuple[str, int, int]]) -> list[tuple[str, int, int]]:
+    """Drop trailing source labels such as (P1) that the model sometimes appends."""
+    n = len(toks)
+    i = n
+    while i > 3:
+        t = toks[i - 1][0]
+        if _is_label_tok(t):
+            i -= 1
+            continue
+        if t.isdigit() and i >= 2 and (_is_label_tok(toks[i - 2][0]) or toks[i - 2][0].isdigit()):
+            i -= 1
+            continue
+        break
+    return toks[:i]
+
+
 # Connectives the model sometimes drops from a long multi-bullet quote. Never skip
 # numbers or content words — only these short grammatical tokens.
 _OPTIONAL_TOKS = {"and", "or", "the", "a", "an"}
@@ -140,26 +156,16 @@ def locate(quote: str, page_text: str) -> tuple[int, int] | None:
     if not quote or not page_text:
         return None
     page_toks = content_tokens(page_text)
-    quote_toks = _strip_source_prefix(content_tokens(quote))
+    quote_toks = _strip_source_suffix(_strip_source_prefix(content_tokens(quote)))
     if not quote_toks or not page_toks:
         return None
     q = [t[0] for t in quote_toks]
     span = _find_seq(q, page_toks)
     if span:
         return span
-    # Source-prefix variants: try dropping a few leading quote tokens.
-    max_drop = min(6, max(0, len(q) - 4))
-    for drop in range(1, max_drop + 1):
-        span = _find_seq(q[drop:], page_toks)
-        if span:
-            return span
     span = _find_flex(q, page_toks)
     if span:
         return span
-    for drop in range(1, max_drop + 1):
-        span = _find_flex(q[drop:], page_toks)
-        if span:
-            return span
     # Whitespace/case path for odd spacing that still shares punctuation-bearing words.
     words = re.findall(r"\S+", norm(quote).strip())
     if not words:

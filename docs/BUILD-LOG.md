@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `7450b56` (PR #1). Redeploy and re-run live suites after later commits.
+**Current branch head at time of this note:** post-`7450b56` code on PR #1 (not docs-only `31a2392`). Redeploy and re-run live suites after this commit. `31a2392` is the engineering journal only and is not a code fix.
 
 How to read status:
 
@@ -77,19 +77,19 @@ Do not treat a mock pass as production-valid under Nova variation.
 
 ### F7 — Support check / score scale (`no_support`)
 
-- **Observed:** On-topic grant questions refused with “couldn’t find this in the documents” when Bedrock scores are 0–1 but mock `ABW_MIN_SCORE` default is 1.5. Natural paraphrases can also fail `_lexical_support` even with retrieved Terms chunks.
-- **Root cause:** One numeric floor was used for lexical BM25 and Bedrock Retrieve. Distinctive-token coverage is strict on wording.
-- **Change:** Deployed Lambda uses `ABW_MIN_SCORE=0.25` and `ABW_OFF_TOPIC_SCORE=0.15` (Bedrock 0–1). Local mock defaults unchanged. Documented in `docs/AWS_DEPLOY.md`. Lexical support remains; do not weaken it into always-supported.
-- **Verification:** Deploy config documented, not unit-tested against Bedrock. Live at `7450b56`: grant **1/20** refusal (`grant_17`); cause not distinguished in the summary report (`no_support` vs no verified LLM claims). **Pending** raw classification.
-- **Status:** Partially addressed. Pending live.
+- **Observed:** On-topic grant questions refused with “couldn’t find this in the documents” when Bedrock scores are 0–1 but mock `ABW_MIN_SCORE` default is 1.5. Natural paraphrases can also fail `_lexical_support` even with retrieved Terms chunks. Live `7450b56` grant **1/20** (`grant_17`).
+- **Root cause:** One numeric floor was used for lexical BM25 and Bedrock Retrieve. Distinctive-token coverage required query words like `included` / `pay` / `airfare` / `lodging` / `receive` to appear verbatim in Terms (which say `benefits` / `flight` / `hotel`).
+- **Change:** Deployed Lambda still uses `ABW_MIN_SCORE=0.25` (Bedrock 0–1). `EXPAND` now maps those natural grant paraphrases onto Terms tokens. Pizza / off-topic distinctive tokens still fail support. No always-supported shortcut.
+- **Verification:** Mock — `tests/unit/test_support.py`; `test_natural_grant_wording_is_not_no_support` (including “Please tell me: What does the All Builders Welcome Grant cover?”); `test_pizza_question_is_not_answered_from_grant_terms`; eval `E8`. `pytest -q`: 87 passed. `PYTHONPATH=backend python3 -m evals.run_evals`: 21 passed.
+- **Status:** Mock-resolved. Pending live on the grant_17 wording class.
 
-### F8 — Short LLM answer missing while claims exist
+### F8 — Short LLM answer missing / unusable source ids while claims exist
 
-- **Observed (live `7450b56`, grant 20 runs):** 16/20 short summaries (model wording varies; not a single canned line). **3/20 `empty_summary`** (`grant_03`, `grant_08`, `grant_12`) — verified claims possible, primary blank. **1/20 refusal** (`grant_17`). Venue **1/5 refusal** (`venue_04`) with `outcome=compatible` (not a date clash).
-- **Root cause (partial):** After dump fallback was removed, Nova sometimes returns usable claims without a short `answer`, or the `answer` fails dump/verify checks. UI correctly does not concatenate claims. Bounded retries do not always recover a sentence.
-- **Change:** None after `7450b56` in this journal entry. Do not “fix” by restoring excerpt dump or a special-case grant formatter.
-- **Verification:** Live-observed on `7450b56`. Mock dump/empty paths refuse or leave summary empty by design (`test_llm_passage_dump_is_not_used_as_primary_answer`).
-- **Status:** Pending live. Highest remaining product gap on grant/venue.
+- **Observed (live `7450b56`, grant 20 runs):** 16/20 short summaries (model wording varies; not a single canned line). **3/20 `empty_summary`** (`grant_03`, `grant_08`, `grant_12`) — verified claims possible, primary blank. **1/20 refusal** (`grant_17`). Venue **1/5** (`venue_04`) unusable: document title as `source` on every retry, `outcome=compatible` (not a date clash).
+- **Root cause:** (1) Generator treated `bad_source` (title instead of `P{n}.U{m}`) as fatal and discarded the whole attempt even when the quote was in the passage. (2) After dump fallback was removed, Nova sometimes returned verified claims with an empty or dump-shaped `answer`; UI correctly does not concatenate claims, so the card stayed blank. (3) Arbitrary trailing-token drops in `locate()` would have been the wrong way to “fix” quote mismatch — they also accepted altered wording (`Program Perks`, `it's` vs `its`).
+- **Change (this code commit, not `31a2392`):** Recover passage ids from quotes when the model names a title (`bind_claim_source` / `assign_source_from_quote`); keep claims across retries instead of discarding the attempt. If claims verify but `answer` is missing or a dump, one bounded `short_answer` turn writes a sentence from **verified quotes only**. LLM still decides the visible wording. No extractive dump, no canned grant formatter, no claim-join. Genuine unresolved conflicts still replace the summary with the both-values lead. Quote locate strips only source labels (`[P1]`, trailing `(P1)`), not content words.
+- **Verification:** Mock — `test_venue_bad_source_every_retry_still_answers`; `test_title_source_does_not_discard_the_whole_llm_attempt`; `test_live_quote_mismatch_p_only_and_curly_quotes_still_verifies`; `test_live_quote_mismatch_p_only_prefix_and_curly_quotes`; `test_empty_llm_answer_recovers_short_summary_from_verified_quotes`; dump path now recovers a short LLM sentence (`test_llm_passage_dump_is_not_used_as_primary_answer`); Perks / `it's` guards still fail (`test_altered_program_benefits_wording_still_fails`, `test_its_contraction_does_not_match_its_without_apostrophe`); accessibility conflict tests unchanged. `pytest -q`: 87 passed. Frontend `npm test`: 19 passed. `tsc --noEmit` clean.
+- **Status:** Mock-resolved. Pending live. Highest remaining product gap is Nova variation on a fresh deploy of **this** commit, not `31a2392`.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -114,8 +114,11 @@ Parent live suite after deploying `7450b56` (grant n=20, venue n=5, accessibilit
 
 | Concern | Tests / evals |
 | --- | --- |
-| Quote / punctuation / snap | `tests/unit/test_verify.py` |
-| Nested repaired source | `tests/unit/test_source_recovery.py`, `test_repaired_nested_source_claims_are_verified` |
+| Quote / punctuation / snap | `tests/unit/test_verify.py` (incl. live `[P1]` + curly mismatch; label-only strip) |
+| Nested repaired source / title-as-source | `tests/unit/test_source_recovery.py`, `test_repaired_nested_source_claims_are_verified`, `test_title_source_does_not_discard_the_whole_llm_attempt` |
+| Empty LLM answer / dump → bounded short_answer | `test_empty_llm_answer_recovers_short_summary_from_verified_quotes`, `test_llm_passage_dump_is_not_used_as_primary_answer` |
+| Venue title `bad_source` every retry | `test_venue_bad_source_every_retry_still_answers` |
+| Grant paraphrase support vs pizza | `tests/unit/test_support.py`, `test_natural_grant_wording_is_not_no_support`, `test_pizza_question_is_not_answered_from_grant_terms` |
 | No excerpt dump / no canned grant line | `tests/integration/test_pipeline.py` (timeout, empty claims, dump answer, extractive summary), `frontend/lib/presentAnswer.test.ts` |
 | Accessibility both dates, not Dec 4 / Nov 29 | `tests/unit/test_present.py`, `test_conflict_lead_uses_faq_nov_14_not_agenda_december_4`, `tests/api/test_health_chat.py`, eval `E3` |
 | Venue-time not a week-date conflict | `tests/unit/test_resolver.py`, `test_venue_time_*`, eval `E6` |

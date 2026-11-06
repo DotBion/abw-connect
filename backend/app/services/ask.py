@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import MIN_SCORE, OFF_TOPIC_SCORE, DEFAULT_EVENT_YEAR
 from . import smalltalk
-from .generator import get_generator, normalize_generated_claim, source_passage_id, unit_texts
+from .generator import bind_claim_source, get_generator, normalize_generated_claim, source_passage_id, unit_texts
 from .resolver import facts, resolve
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
@@ -364,7 +364,7 @@ def ask(
         gen_error = f"{type(e).__name__}: {str(e)[:300]}"
         raw = []
 
-    raw = [normalize_generated_claim(cl) for cl in raw if isinstance(cl, dict)]
+    raw = [bind_claim_source(cl, active) for cl in raw if isinstance(cl, dict)]
 
     if res["outcome"] == "unresolved_contradiction":
         cited = { (source_passage_id(cl.get("source")) or "").split(".")[0] for cl in raw if cl.get("source") }
@@ -428,6 +428,30 @@ def ask(
             if not ok:
                 dropped.append(dict(text=summary, source="answer", quote="", reason=why))
                 summary = None
+
+    if res["outcome"] != "unresolved_contradiction" and not summary and claims:
+        writer = getattr(gen, "short_answer", None)
+        if callable(writer) and gen_error is None:
+            try:
+                cand = writer(question, [c.get("quote") or "" for c in claims])
+            except Exception as e:
+                cand = None
+                dropped.append(
+                    dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
+                )
+            if cand:
+                if llm_answer_is_dump(cand):
+                    dropped.append(dict(text=cand[:400], source="answer", quote="", reason="answer copied retrieved passages"))
+                else:
+                    ok, why = verify_summary(
+                        cand,
+                        [cl["quote"] for cl in claims],
+                        [cl["text"] for cl in claims],
+                    )
+                    if ok:
+                        summary = cand
+                    else:
+                        dropped.append(dict(text=cand, source="answer", quote="", reason=why))
 
     notes = []
     by_id = {c["id"]: c for c in chunks}

@@ -145,6 +145,37 @@ def test_its_contraction_does_not_match_its_without_apostrophe():
     assert "substring" in why
 
 
+def test_trailing_passage_label_is_stripped_without_dropping_content_words():
+    quote = (
+        'Participants of the Program will receive the following benefits ("Program Benefits"): (P1)'
+    )
+    ok, why, span = verify(
+        "The grant covers Program Benefits including a conference pass, flight, and hotel.",
+        quote,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+
+
+def test_live_quote_mismatch_p_only_prefix_and_curly_quotes():
+    """Live shape: passage-only [P1] label plus curly defined-term quotes."""
+    quote = (
+        "[P1] Participants of the Program will receive the following benefits "
+        "(\u201cProgram Benefits\u201d):"
+    )
+    ok, why, span = verify(
+        "The grant covers Program Benefits including a conference pass, flight, and hotel.",
+        quote,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    assert span is not None
+    snapped = TERMS_PAGE[span[0] : span[1]]
+    assert "Program Benefits" in snapped
+    assert locate(quote, TERMS_PAGE) is not None
+
+
 def test_realistic_nova_quote_variants_still_match_terms():
     """Variants seen when Nova copies Terms evidence with reformatting, not new facts."""
     claim = "The grant covers Program Benefits including a conference pass, flight, and hotel."
