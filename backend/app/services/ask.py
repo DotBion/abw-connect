@@ -52,7 +52,15 @@ _COVERAGE_NOISE = re.compile(
     r"(?i)cancellation polic|re:?play-only|add-on pass|required to attend re:invent|"
     r"required when in the designated|campus hotel\?"
 )
-from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
+from .present import (
+    conflict_both_sides_supported,
+    conflict_unknown_kind,
+    conflict_value_tokens,
+    is_canned_conflict_lead,
+    llm_answer_is_dump,
+    phrase_for_date_fact,
+    verify_conflict_summary,
+)
 from .verify import (
     _focus_tokens,
     _looks_structured_list,
@@ -895,13 +903,45 @@ def _age_21_required_missing(question: str, summary: str, claims: list) -> str |
     return "at least 21 years of age"
 
 
-def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list) -> tuple[str | None, list[str]]:
+def _accept_rewrite(
+    cand: str | None,
+    question: str,
+    claims: list,
+    dropped: list,
+    conflict_ctx: dict | None = None,
+) -> tuple[str | None, list[str]]:
     """Return (accepted summary, omitted-fact notes). Invention fails drop the candidate."""
     if not cand:
         return None, []
     if llm_answer_is_dump(cand):
         dropped.append(dict(text=cand[:400], source="answer", quote="", reason="answer copied retrieved passages"))
         return None, []
+    if conflict_ctx:
+        if is_canned_conflict_lead(cand):
+            dropped.append(dict(text=cand, source="answer", quote="", reason="conflict summary is a canned template"))
+            return None, []
+        ok, why = verify_conflict_summary(
+            cand,
+            claims,
+            conflict_ctx.get("pairs"),
+            conflict_ctx.get("chunks"),
+        )
+        if not ok:
+            dropped.append(dict(text=cand, source="answer", quote="", reason=why))
+            tokens = conflict_value_tokens(claims, conflict_ctx.get("pairs"), conflict_ctx.get("chunks"))
+            missing = [t for t in tokens[:2] if t not in (cand or "")]
+            return None, missing or [why]
+        ok2, why2 = verify_summary(
+            cand,
+            [cl["quote"] for cl in claims],
+            [cl["text"] for cl in claims],
+            question=question,
+            allow_uncertainty_negation=True,
+        )
+        if not ok2:
+            dropped.append(dict(text=cand, source="answer", quote="", reason=why2))
+            return None, []
+        return cand, []
     ok, why = verify_summary(
         cand,
         [cl["quote"] for cl in claims],
@@ -936,7 +976,14 @@ def _summary_slot_count(question: str, summary: str, claims: list) -> int:
     return len(need & have)
 
 
-def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: list, gen_error) -> str | None:
+def _rewrite_from_verified_claims(
+    gen,
+    question: str,
+    claims: list,
+    dropped: list,
+    gen_error,
+    conflict_ctx: dict | None = None,
+) -> str | None:
     """Bounded LLM rewrite from the question plus verified claim text and quotes."""
     writer = getattr(gen, "short_answer", None)
     if not callable(writer) or _timeout_error(gen_error):
@@ -947,13 +994,20 @@ def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: lis
     omitted = None
     for _ in (1, 2):
         try:
-            cand = writer(question, claims, omitted=omitted)
+            try:
+                cand = writer(question, claims, omitted=omitted, conflict=bool(conflict_ctx))
+            except TypeError:
+                cand = writer(question, claims, omitted=omitted)
         except Exception as e:
             dropped.append(
                 dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
             )
             return best or last_ok
-        accepted, omitted = _accept_rewrite(cand, question, claims, dropped)
+        accepted, omitted = _accept_rewrite(cand, question, claims, dropped, conflict_ctx=conflict_ctx)
+        if conflict_ctx:
+            if accepted:
+                return accepted
+            continue
         n = _summary_slot_count(question, accepted or cand or "", claims)
         if accepted:
             if n > best_n:
@@ -968,6 +1022,8 @@ def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: lis
                 best, best_n = cand, n
             continue
         break
+    if conflict_ctx:
+        return None
     cand = best or last_ok
     if cand and _needed_benefit_slots(question):
         have = _slots_from_found(set(tokenize(cand)))
@@ -978,6 +1034,8 @@ def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: lis
             )
         if (_needed_benefit_slots(question) & claim_slots) - have:
             return None
+    if cand and _age_21_required_missing(question, cand, claims):
+        return None
     return cand
 
 
@@ -1181,18 +1239,57 @@ def ask(
     # A sentence whose LLM claims all died must not be kept and re-checked
     # against unrelated salvage quotes (live student false-yes / suite negative).
     summary = getattr(gen, "summary", None) if (gen_error is None and llm_had_claims) else None
-    if res["outcome"] == "unresolved_contradiction" and claims:
-        # Never publish a one-sided LLM summary when official sources conflict.
-        if summary:
-            dropped.append(
-                dict(text=summary, source="answer", quote="", reason="replaced: unresolved contradiction")
-            )
-        summary = conflict_lead_summary(
-            claims,
-            [p for p in res["pairs"] if p.get("outcome") == "unresolved_contradiction"],
-            {c["id"]: c for c in chunks},
-        )
-    elif res["outcome"] != "unresolved_contradiction":
+    by_id = {c["id"]: c for c in chunks}
+    conflict_pairs = [p for p in res["pairs"] if p.get("outcome") == "unresolved_contradiction"]
+    conflict_ctx = dict(pairs=conflict_pairs, chunks=by_id) if res["outcome"] == "unresolved_contradiction" else None
+    conflict_incomplete = False
+    if conflict_ctx:
+        if conflict_unknown_kind(conflict_pairs):
+            if summary:
+                dropped.append(
+                    dict(text=summary, source="answer", quote="", reason="unsupported conflict kind; not selecting a value")
+                )
+            summary = None
+            conflict_incomplete = True
+        else:
+            if summary:
+                if llm_answer_is_dump(summary) or is_canned_conflict_lead(summary):
+                    dropped.append(
+                        dict(
+                            text=summary[:400],
+                            source="answer",
+                            quote="",
+                            reason="conflict summary dump or canned template",
+                        )
+                    )
+                    summary = None
+                else:
+                    ok, why = verify_conflict_summary(summary, claims, conflict_pairs, by_id)
+                    if ok:
+                        ok2, why2 = verify_summary(
+                            summary,
+                            [cl["quote"] for cl in claims],
+                            [cl["text"] for cl in claims],
+                            question=question,
+                            allow_uncertainty_negation=True,
+                        )
+                        if not ok2:
+                            ok, why = False, why2
+                    if not ok:
+                        dropped.append(dict(text=summary, source="answer", quote="", reason=why))
+                        summary = None
+            if not conflict_both_sides_supported(claims, conflict_pairs, by_id):
+                if summary:
+                    dropped.append(
+                        dict(text=summary, source="answer", quote="", reason="conflict missing a verified side")
+                    )
+                summary = None
+                conflict_incomplete = True
+            elif not summary and claims:
+                summary = _rewrite_from_verified_claims(
+                    gen, question, claims, dropped, gen_error, conflict_ctx=conflict_ctx
+                )
+    else:
         if summary:
             if llm_answer_is_dump(summary):
                 dropped.append(
@@ -1235,19 +1332,13 @@ def ask(
             summary = _rewrite_from_verified_claims(gen, question, claims, dropped, gen_error)
 
     notes = []
-    by_id = {c["id"]: c for c in chunks}
     for p in res["pairs"]:
         if p["outcome"] == "unresolved_contradiction":
             a, b = by_id[p["a"]], by_id[p["b"]]
             notes.append(
                 dict(
                     kind="unresolved_contradiction",
-                    text=(
-                        "These two official sources disagree and neither states that it overrides the other: "
-                        f"'{a['title']}' ({a.get('section')}) and '{b['title']}' ({b.get('section')}). "
-                        "Both cited values are shown; please confirm with AWS event support "
-                        "(awsreinvent-support@amazon.com) before relying on a deadline."
-                    ),
+                    text=f"Unresolved contradiction · '{a['title']}' · '{b['title']}'",
                     citations=[_cite(a), _cite(b)],
                 )
             )
@@ -1304,7 +1395,7 @@ def ask(
                 dict(text=summary, source="answer", quote="", reason="docs do not specify room type")
             )
         summary = None
-    refused = not claims or unspecified
+    refused = not claims or unspecified or conflict_incomplete
     out = dict(
         base,
         claims=claims,
@@ -1335,7 +1426,12 @@ def ask(
         latency_ms=int((time.time() - t0) * 1000),
     )
     if refused:
-        why = "unspecified" if unspecified else "no_verified_claim"
+        if unspecified:
+            why = "unspecified"
+        elif conflict_incomplete:
+            why = "conflict_incomplete"
+        else:
+            why = "no_verified_claim"
         _friendly_refusal(out, why, question, retriever, event_year, include_alumni, topic_hint, chunks)
         _log_unanswered(store, question, why, event_year, conversation_id)
         out["latency_ms"] = int((time.time() - t0) * 1000)

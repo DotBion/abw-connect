@@ -190,20 +190,172 @@ def conflicting_date_phrases(claims: list[dict]) -> list[str]:
     return dates_from_conflict_records(claims)
 
 
-def conflict_lead_summary(
+# Retired primary-answer templates. Code may still *detect* these so they are
+# never accepted as the user-facing summary. Do not compose them.
+_CANNED_LEAD_INTERPOLATED = re.compile(
+    r"^The official sources disagree: one says .+ and the other says .+\.\s*"
+    r"Please confirm with AWS event support before relying on either (date|value)\.$",
+    re.I | re.S,
+)
+_CANNED_LEAD_FALLBACK = re.compile(
+    r"^The official sources disagree and neither overrides the other\.\s*"
+    r"Please confirm with AWS event support before relying on either value\.$",
+    re.I,
+)
+_UNCERTAINTY = re.compile(
+    r"disagree|conflict|differ|different|confirm|versus|\bvs\.?\b|unclear|"
+    r"mismatch|contradict|cannot tell|can'?t tell|do not agree|don'?t agree|"
+    r"not the same|two (different|conflicting)|both (dates|values|figures|amounts)|"
+    r"one (page|source|document|lists|says)|another (page|source|lists|says)|\bor\b",
+    re.I,
+)
+_KNOWN_FACT_KINDS = frozenset({"date", "age", "money", "count"})
+
+
+def is_canned_conflict_lead(text: str | None) -> bool:
+    """True for the retired interpolated / fallback conflict sentences."""
+    s = re.sub(r"\s+", " ", (text or "").strip())
+    if not s:
+        return False
+    return bool(_CANNED_LEAD_INTERPOLATED.match(s) or _CANNED_LEAD_FALLBACK.match(s))
+
+
+def _as_fact(obj) -> tuple | None:
+    if obj is None:
+        return None
+    if isinstance(obj, tuple):
+        return obj
+    if isinstance(obj, list):
+        return tuple(obj)
+    return None
+
+
+def _fact_token(fact: tuple) -> str | None:
+    if not fact:
+        return None
+    kind = fact[0]
+    if kind == "date":
+        return str(int(fact[2]))
+    if kind == "age":
+        return str(fact[1])
+    if kind == "money":
+        return str(fact[1])
+    if kind == "count":
+        return str(fact[2])
+    return None
+
+
+def conflict_unknown_kind(conflict_pairs: list[dict] | None) -> bool:
+    """True when a clash uses a fact type this pipeline cannot present safely."""
+    for p in conflict_pairs or []:
+        if p.get("outcome") not in (None, "unresolved_contradiction"):
+            continue
+        for item in p.get("clash") or []:
+            if not item:
+                continue
+            sides = item[:2] if isinstance(item, (list, tuple)) else (item,)
+            for raw in sides:
+                fact = _as_fact(raw)
+                if fact and fact[0] not in _KNOWN_FACT_KINDS:
+                    return True
+    return False
+
+
+def _unique_tokens(items: list[str]) -> list[str]:
+    out: list[str] = []
+    seen: set[str] = set()
+    for t in items:
+        if not t or t in seen:
+            continue
+        seen.add(t)
+        out.append(t)
+    return out
+
+
+def conflict_value_tokens(
     claims: list[dict],
     conflict_pairs: list[dict] | None = None,
     chunks_by_id: dict | None = None,
-) -> str:
-    """Primary answer for unresolved official contradictions. Never picks a winner."""
+) -> list[str]:
+    """Short tokens identifying each side of an unresolved clash (not a sentence)."""
     phrases = dates_from_conflict_records(claims, conflict_pairs, chunks_by_id)
-    if len(phrases) >= 2:
-        a, b = phrases[0], phrases[1]
-        return (
-            f"The official sources disagree: one says {a} and the other says {b}. "
-            "Please confirm with AWS event support before relying on either date."
-        )
-    return (
-        "The official sources disagree and neither overrides the other. "
-        "Please confirm with AWS event support before relying on either value."
-    )
+    date_toks = []
+    for phrase in phrases:
+        day = _day_number(phrase)
+        if day is not None:
+            date_toks.append(str(day))
+    date_toks = _unique_tokens(date_toks)
+    if len(date_toks) >= 2:
+        return date_toks[:2]
+
+    other: list[str] = []
+    for p in conflict_pairs or []:
+        if p.get("outcome") not in (None, "unresolved_contradiction"):
+            continue
+        for item in p.get("clash") or []:
+            if not item or not isinstance(item, (list, tuple)):
+                continue
+            for raw in item[:2]:
+                fact = _as_fact(raw)
+                if not fact or fact[0] == "date":
+                    continue
+                tok = _fact_token(fact)
+                if tok:
+                    other.append(tok)
+    other = _unique_tokens(other)
+    if len(other) >= 2:
+        return other[:2]
+    return _unique_tokens(date_toks + other)
+
+
+def fact_has_supporting_claim(token: str, claims: list[dict] | None) -> bool:
+    if not token:
+        return False
+    for c in claims or []:
+        blob = f"{c.get('text') or ''} {c.get('quote') or ''}"
+        if token in blob:
+            return True
+    return False
+
+
+def conflict_both_sides_supported(
+    claims: list[dict],
+    conflict_pairs: list[dict] | None = None,
+    chunks_by_id: dict | None = None,
+) -> bool:
+    """True when verified claims include a short quote for each conflicting value."""
+    tokens = conflict_value_tokens(claims, conflict_pairs, chunks_by_id)
+    if len(tokens) < 2:
+        return False
+    return all(fact_has_supporting_claim(t, claims) for t in tokens[:2])
+
+
+def verify_conflict_summary(
+    summary: str | None,
+    claims: list[dict],
+    conflict_pairs: list[dict] | None = None,
+    chunks_by_id: dict | None = None,
+) -> tuple[bool, str]:
+    """Semantic check: both sourced values, supporting quotes, no canned lead, no silent winner.
+
+    Does not require any particular sentence. Does not require 'neither overrides'.
+    """
+    s = (summary or "").strip()
+    if not s:
+        return False, "empty conflict summary"
+    if llm_answer_is_dump(s):
+        return False, "conflict summary copied retrieved passages"
+    if is_canned_conflict_lead(s):
+        return False, "conflict summary is a canned template"
+    tokens = conflict_value_tokens(claims, conflict_pairs, chunks_by_id)
+    if len(tokens) < 2:
+        return False, "missing both conflicting values"
+    missing = [t for t in tokens[:2] if t not in s]
+    if missing:
+        return False, f"conflict summary omits values {missing}"
+    for t in tokens[:2]:
+        if not fact_has_supporting_claim(t, claims):
+            return False, f"no supporting quote for conflicting value {t}"
+    if not _UNCERTAINTY.search(s):
+        return False, "conflict summary does not mark disagreement or uncertainty"
+    return True, ""

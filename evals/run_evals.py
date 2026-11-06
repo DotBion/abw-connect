@@ -50,13 +50,16 @@ def check_item(case: dict, a: dict, retriever: LocalRetriever) -> list[str]:
         if not any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or []):
             fails.append("missing unresolved_contradiction note")
         lead = a.get("summary") or ""
-        if not re.search(r"disagree", lead, re.I):
-            fails.append("conflict summary must state disagreement")
+        from app.services.present import is_canned_conflict_lead
+
+        if is_canned_conflict_lead(lead):
+            fails.append("conflict summary must not be a canned template")
         if re.match(r"^\s*The deadline for all requests is", lead, re.I):
             fails.append("conflict summary must not lead with a single deadline")
-        for rx in case.get("must_match") or []:
-            if not re.search(rx, lead, re.I):
-                fails.append(f"conflict summary missing /{rx}/")
+        if lead:
+            for rx in case.get("must_match") or []:
+                if not re.search(rx, lead, re.I):
+                    fails.append(f"conflict summary missing /{rx}/")
     elif expect == "refuse":
         if not _is_refuse(a):
             fails.append(f"expected refusal, got kind={a.get('kind')} refused={a.get('refused')}")

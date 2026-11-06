@@ -1,5 +1,5 @@
 from app.services.rewrite import heuristic, rewrite
-from app.services.smalltalk import classify, task_label
+from app.services.smalltalk import classify, refusal_reply, task_label
 
 
 def test_greeting():
@@ -38,3 +38,16 @@ def test_rewrite_first_turn_skips():
     sq, tt, info = rewrite("Who is eligible?", [], {"role": "grantee"}, use_llm=False)
     assert tt == "new_topic"
     assert info["method"] == "first_turn"
+
+
+def test_refusal_does_not_use_empty_here_is_what_i_can_answer():
+    msg, sugg = refusal_reply("no_verified_claim", ["eligibility"], lambda q: True, question="Can students apply?")
+    assert "Here's what I can answer:" not in msg
+    assert "I won't guess" in msg or "won't" in msg
+    if sugg:
+        assert "Related questions I can try:" in msg
+    msg_empty, sugg_empty = refusal_reply("conflict_incomplete", [], lambda q: False, question="x")
+    if not sugg_empty:
+        assert "Here's what I can answer:" not in msg_empty
+        assert "Related questions I can try:" not in msg_empty
+    assert "won't pick one" in msg_empty

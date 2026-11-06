@@ -178,16 +178,24 @@ def refusal_reply(reason: str, topics, answerable, question=""):
     if reason == "unspecified":
         msg = (
             "The documents I have don't specify that, so I won't infer a yes or a prohibition. "
-            "An alumni advisor or AWS event support can confirm. Here's what I can answer:"
+            "An alumni advisor or AWS event support can confirm."
+        )
+    elif reason == "conflict_incomplete":
+        msg = (
+            "Official sources conflict on this, but I don't have verified quotes for both values, "
+            "so I won't pick one. An alumni advisor or AWS event support can confirm."
         )
     elif reason == "no_verified_claim":
         msg = (
             "I couldn't find a clear, source-backed answer to this in the ABW and re:Invent documents I have, "
-            "so I'd rather not guess. An alumni advisor or AWS event support can confirm. Here's what I can answer:"
+            "so I won't guess. An alumni advisor or AWS event support can confirm."
         )
     else:
         msg = (
-            "I couldn't find this in the ABW and re:Invent documents I have, so I'd rather not guess. "
-            "An alumni advisor or AWS event support can confirm. Here's what I can answer:"
+            "I couldn't find this in the ABW and re:Invent documents I have, so I won't guess. "
+            "An alumni advisor or AWS event support can confirm."
         )
-    return msg, related(topics, answerable, exclude=(question,))
+    sugg = related(topics, answerable, exclude=(question,))
+    if sugg:
+        msg += " Related questions I can try:"
+    return msg, sugg

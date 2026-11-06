@@ -55,9 +55,12 @@ def test_chat_surfaces_nov_13_vs_14_conflict(client):
     blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
     assert "13" in blob and "14" in blob
     lead = a.get("summary") or ""
-    assert "disagree" in lead.lower()
-    assert "13" in lead and "14" in lead
+    from app.services.present import is_canned_conflict_lead
+
+    assert not is_canned_conflict_lead(lead)
     assert not lead.lower().lstrip().startswith("the deadline for all requests is")
+    if lead:
+        assert "13" in lead and "14" in lead
 
 
 def test_refusal_logs_unanswered(client):

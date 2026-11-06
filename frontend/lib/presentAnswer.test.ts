@@ -95,7 +95,7 @@ describe("composePrimaryAnswer", () => {
     assert.equal(isRefusalLike(answer({ kind: "off_topic", refused: false })), true);
   });
 
-  it("does not lead an unresolved conflict with a single definitive date", () => {
+  it("does not lead an unresolved conflict with a single definitive date or a canned template", () => {
     const cit = {
       doc_id: "a",
       title: "Accessibility",
@@ -104,38 +104,52 @@ describe("composePrimaryAnswer", () => {
       event_year: 2026,
       source_type: "official" as const,
     };
-    const text = composePrimaryAnswer(
+    const claims = [
+      {
+        text: "The deadline for all requests is Nov. 13, 2026.",
+        quote: "The deadline for all requests is Nov. 13, 2026.",
+        citation: cit,
+      },
+      {
+        text: "All requests must be received by November 14th.",
+        quote: "all requests must be received by November 14th.",
+        citation: { ...cit, doc_id: "faq", title: "FAQs" },
+      },
+    ];
+    const onesided = composePrimaryAnswer(
       answer({
         outcome_key: "unresolved_contradiction",
         summary: "The deadline for all requests is Nov. 13, 2026",
-        claims: [
-          {
-            text: "The deadline for all requests is Nov. 13, 2026.",
-            quote: "The deadline for all requests is Nov. 13, 2026.",
-            citation: cit,
-          },
-          {
-            text: "All requests must be received by November 14th.",
-            quote: "all requests must be received by November 14th.",
-            citation: { ...cit, doc_id: "faq", title: "FAQs" },
-          },
-        ],
-        notes: [
-          {
-            kind: "unresolved_contradiction",
-            text: "These two official sources disagree and neither states that it overrides the other.",
-          },
-        ],
+        claims,
       }),
     );
-    assert.match(text, /disagree/i);
-    assert.match(text, /13/);
-    assert.match(text, /14/);
-    assert.equal(/^The deadline for all requests is/i.test(text), false);
-    assert.ok(text.toLowerCase().indexOf("disagree") < text.indexOf("13"));
+    assert.equal(/Please confirm with AWS event support/i.test(onesided), false);
+    assert.equal(/^The official sources disagree: one says/i.test(onesided), false);
+    const canned = composePrimaryAnswer(
+      answer({
+        outcome_key: "unresolved_contradiction",
+        summary:
+          "The official sources disagree: one says Nov. 13, 2026 and the other says November 14th. " +
+          "Please confirm with AWS event support before relying on either date.",
+        claims,
+      }),
+    );
+    assert.equal(canned, "");
+    const llm = composePrimaryAnswer(
+      answer({
+        outcome_key: "unresolved_contradiction",
+        summary:
+          "Official pages list two different request-by dates: Nov. 13, 2026 and November 14th. I cannot tell which governs.",
+        claims,
+      }),
+    );
+    assert.match(llm, /13/);
+    assert.match(llm, /14/);
+    assert.equal(/^The deadline for all requests is/i.test(llm), false);
+    assert.equal(/Please confirm with AWS event support before relying on either date/i.test(llm), false);
   });
 
-  it("does not let claim order choose which conflict date is the winner", () => {
+  it("does not let claim order compose a conflict winner", () => {
     const cit = {
       doc_id: "a",
       title: "A",
@@ -154,14 +168,16 @@ describe("composePrimaryAnswer", () => {
       quote: "all requests must be received by November 14th.",
       citation: cit,
     };
+    const prose =
+      "One page lists Nov. 13, 2026 and another lists November 14th; the sources conflict.";
     const a = composePrimaryAnswer(
-      answer({ outcome_key: "unresolved_contradiction", summary: "Nov. 13 only", claims: [c14, c13] }),
+      answer({ outcome_key: "unresolved_contradiction", summary: prose, claims: [c14, c13] }),
     );
     const b = composePrimaryAnswer(
-      answer({ outcome_key: "unresolved_contradiction", summary: "Nov. 13 only", claims: [c13, c14] }),
+      answer({ outcome_key: "unresolved_contradiction", summary: prose, claims: [c13, c14] }),
     );
     assert.equal(a, b);
-    assert.ok(a.indexOf("13") < a.indexOf("14"));
+    assert.equal(a, prose);
   });
 
   it("keeps an LLM venue-time summary instead of inventing an event-date conflict", () => {
@@ -205,8 +221,7 @@ describe("composePrimaryAnswer", () => {
       answer({
         outcome_key: "unresolved_contradiction",
         summary:
-          "The official sources disagree: one says Nov. 13, 2026 and the other says November 14th. " +
-          "Please confirm with AWS event support before relying on either date.",
+          "Official accessibility pages conflict: one lists Nov. 13, 2026 and another lists November 14th.",
         claims: [
           {
             text: "The deadline for all requests is Nov. 13, 2026.",
@@ -228,7 +243,7 @@ describe("composePrimaryAnswer", () => {
         ],
       }),
     );
-    assert.match(text, /disagree/i);
+    assert.match(text, /conflict|differ|disagree/i);
     assert.match(text, /13/);
     assert.match(text, /14/);
     assert.equal(/December|\bDec\.?\s*4\b/i.test(text), false);
@@ -236,15 +251,16 @@ describe("composePrimaryAnswer", () => {
 });
 
 describe("safety vs detail notes", () => {
-  it("keeps contradiction language on the primary card", () => {
+  it("keeps contradiction status labels in View details, not as a second primary sentence", () => {
     const notes = [
-      { kind: "unresolved_contradiction", text: "Official sources disagree on Nov. 13 vs November 14th." },
+      { kind: "unresolved_contradiction", text: "Unresolved contradiction · Accessibility · FAQs" },
       { kind: "alumni_experience", text: "Some passages are personal alumni experience." },
     ];
     const safety = safetyNotes(notes);
-    assert.equal(safety.length, 1);
-    assert.equal(safety[0].kind, "unresolved_contradiction");
-    assert.equal(detailNotes(notes)[0].kind, "alumni_experience");
+    assert.equal(safety.length, 0);
+    const details = detailNotes(notes);
+    assert.equal(details.some((n) => n.kind === "unresolved_contradiction"), true);
+    assert.equal(details.some((n) => n.kind === "alumni_experience"), true);
   });
 });
 

@@ -1,4 +1,13 @@
-from app.services.present import conflict_lead_summary, conflicting_date_phrases, llm_answer_is_dump
+from app.services.present import (
+    conflict_both_sides_supported,
+    conflict_unknown_kind,
+    conflict_value_tokens,
+    conflicting_date_phrases,
+    dates_from_conflict_records,
+    is_canned_conflict_lead,
+    llm_answer_is_dump,
+    verify_conflict_summary,
+)
 
 
 C13 = dict(
@@ -59,21 +68,68 @@ PAIRS = [
 ]
 BY_ID = {A11Y_SRC["id"]: A11Y_SRC, FAQ_SRC["id"]: FAQ_SRC, AGENDA_SRC["id"]: AGENDA_SRC}
 
+CANNED = (
+    "The official sources disagree: one says Nov. 13, 2026 and the other says November 14th. "
+    "Please confirm with AWS event support before relying on either date."
+)
+CANNED_FALLBACK = (
+    "The official sources disagree and neither overrides the other. "
+    "Please confirm with AWS event support before relying on either value."
+)
 
-def test_conflict_lead_includes_both_dates_and_disagreement():
-    lead = conflict_lead_summary([C13, C14])
-    assert "disagree" in lead.lower()
-    assert "13" in lead and "14" in lead
-    assert "confirm" in lead.lower()
-    assert not lead.lower().startswith("the deadline for all requests is")
+
+def test_canned_conflict_templates_are_detected():
+    assert is_canned_conflict_lead(CANNED)
+    assert is_canned_conflict_lead(CANNED_FALLBACK)
+    assert not is_canned_conflict_lead(
+        "Official pages list two different request-by dates: Nov. 13, 2026 and November 14th."
+    )
 
 
-def test_conflict_lead_order_is_by_day_not_claim_order():
-    """Higher-scoring / first-listed chunk must not pick the winner or the lead order."""
-    lead_high_14_first = conflict_lead_summary([C14, C13])
-    lead_high_13_first = conflict_lead_summary([C13, C14])
-    assert lead_high_14_first == lead_high_13_first
-    assert lead_high_13_first.index("13") < lead_high_13_first.index("14")
+def test_conflict_validator_accepts_paraphrases_with_both_dates():
+    paraphrases = [
+        "Official pages list two different request-by dates: Nov. 13, 2026 and November 14th. Confirm which applies.",
+        "One source says requests are due Nov. 13, 2026; another says November 14th. I cannot tell which governs.",
+        "There is a conflict: November 14th versus Nov. 13, 2026.",
+    ]
+    for s in paraphrases:
+        ok, why = verify_conflict_summary(s, [C13, C14], PAIRS, BY_ID)
+        assert ok, (s, why)
+        assert not is_canned_conflict_lead(s)
+
+
+def test_conflict_validator_rejects_onesided_canned_and_winner():
+    ok, why = verify_conflict_summary("The deadline for all requests is Nov. 13, 2026.", [C13, C14], PAIRS, BY_ID)
+    assert not ok
+    assert "13" in why or "omits" in why or "uncertainty" in why
+    ok, why = verify_conflict_summary(CANNED, [C13, C14], PAIRS, BY_ID)
+    assert not ok
+    assert "canned" in why
+    ok, _ = verify_conflict_summary(CANNED_FALLBACK, [C13, C14], PAIRS, BY_ID)
+    assert not ok
+
+
+def test_conflict_validator_does_not_require_neither_overrides():
+    s = "Accessibility docs differ: Nov. 13, 2026 on one page and November 14th on another."
+    ok, why = verify_conflict_summary(s, [C13, C14], PAIRS, BY_ID)
+    assert ok, why
+    assert "neither overrides" not in s.lower()
+
+
+def test_dates_from_conflict_records_ignore_agenda_december_4():
+    phrases = dates_from_conflict_records([C13, DEC4], PAIRS, BY_ID)
+    blob = " ".join(phrases)
+    assert "13" in blob and "14" in blob
+    assert "December" not in blob
+    assert conflict_both_sides_supported([C13, C14], PAIRS, BY_ID)
+    assert not conflict_both_sides_supported([C13, DEC4], PAIRS, BY_ID)
+
+
+def test_dates_from_conflict_records_order_is_by_day_not_claim_order():
+    a = dates_from_conflict_records([C14, C13], PAIRS, BY_ID)
+    b = dates_from_conflict_records([C13, C14], PAIRS, BY_ID)
+    assert a == b
+    assert a[0].find("13") >= 0 or "13" in a[0]
 
 
 def test_conflicting_phrases_are_distinct_days():
@@ -81,24 +137,7 @@ def test_conflicting_phrases_are_distinct_days():
     assert len(phrases) == 2
 
 
-def test_conflict_lead_ignores_noise_december_4_when_faq_claim_missing():
-    """Live failure: Nov. 13 claim + Agenda Dec 4, FAQ November 14th not in claims."""
-    lead = conflict_lead_summary([C13, DEC4], PAIRS, BY_ID)
-    assert "disagree" in lead.lower()
-    assert "13" in lead and "14" in lead
-    assert "December" not in lead and "Dec. 4" not in lead and "December 4" not in lead
-    assert "Nov. 13" in lead or "Nov. 13, 2026" in lead
-    assert "November 14th" in lead
-
-
-def test_conflict_lead_does_not_prefer_higher_scoring_unrelated_date():
-    lead = conflict_lead_summary([DEC4, C13], PAIRS, BY_ID)
-    assert "14" in lead
-    assert "December" not in lead
-
-
-def test_conflict_lead_ignores_nov_29_start_date():
-    """Nov. 29 is 'accepted starting', not the accessibility request deadline."""
+def test_conflict_records_ignore_nov_29_start_date():
     a11y = dict(
         A11Y_SRC,
         text=(
@@ -124,14 +163,80 @@ def test_conflict_lead_ignores_nov_29_start_date():
             ],
         )
     ]
-    lead = conflict_lead_summary(
+    phrases = dates_from_conflict_records(
         [C13, nov29, DEC4],
         pairs,
         {**BY_ID, "page-a11y": a11y},
     )
-    assert "13" in lead and "14" in lead
-    assert "29" not in lead
-    assert "December" not in lead
+    blob = " ".join(phrases)
+    assert "13" in blob and "14" in blob
+    assert "29" not in blob
+    assert "December" not in blob
+
+
+def test_conflict_validator_money_and_age_are_generic():
+    money_claims = [
+        dict(text="The fee is $50.", quote="The fee is $50.", citation={"doc_id": "a"}),
+        dict(text="The fee is $100.", quote="The fee is $100.", citation={"doc_id": "b"}),
+    ]
+    money_pairs = [
+        dict(
+            outcome="unresolved_contradiction",
+            a="a",
+            b="b",
+            clash=[(("money", 50), ("money", 100))],
+        )
+    ]
+    chunks = {
+        "a": dict(id="a", doc_id="a", text="The fee is $50."),
+        "b": dict(id="b", doc_id="b", text="The fee is $100."),
+    }
+    ok, why = verify_conflict_summary(
+        "Official pages disagree on the fee: $50 versus $100.",
+        money_claims,
+        money_pairs,
+        chunks,
+    )
+    assert ok, why
+    toks = conflict_value_tokens(money_claims, money_pairs, chunks)
+    assert "50" in toks and "100" in toks
+    ok, _ = verify_conflict_summary("The fee is $50.", money_claims, money_pairs, chunks)
+    assert not ok
+
+    age_claims = [
+        dict(text="Applicants must be 18.", quote="must be 18", citation={"doc_id": "a"}),
+        dict(text="Applicants must be 21.", quote="must be 21", citation={"doc_id": "b"}),
+    ]
+    age_pairs = [
+        dict(
+            outcome="unresolved_contradiction",
+            a="a",
+            b="b",
+            clash=[(("age", 18), ("age", 21))],
+        )
+    ]
+    age_chunks = {
+        "a": dict(id="a", doc_id="a", text="Applicants must be 18."),
+        "b": dict(id="b", doc_id="b", text="Applicants must be 21."),
+    }
+    ok, why = verify_conflict_summary(
+        "One page says 18 and another says 21; I cannot tell which age governs.",
+        age_claims,
+        age_pairs,
+        age_chunks,
+    )
+    assert ok, why
+
+
+def test_unknown_conflict_kind_is_flagged():
+    pairs = [
+        dict(
+            outcome="unresolved_contradiction",
+            clash=[(("slot", "foo"), ("slot", "bar"))],
+        )
+    ]
+    assert conflict_unknown_kind(pairs)
+    assert not conflict_unknown_kind(PAIRS)
 
 
 def test_short_llm_answer_is_not_a_dump():

@@ -11,6 +11,7 @@ import re
 
 from app.services.ask import ask, _atomic_units
 from app.services.generator import BedrockGenerator
+from app.services.present import is_canned_conflict_lead
 from app.services.retrieval import Passage
 from tests.integration.test_pipeline import (
     PROFILE_GRANTEE_2026,
@@ -283,6 +284,7 @@ def test_fat_chunk_eligibility_includes_age_21(retriever, store):
     joined = ((a.get("summary") or "") + " " + " ".join(c.get("quote") or "" for c in a.get("claims") or [])).lower()
     assert a.get("refused") is False
     assert "21" in joined
+    assert "21" in (a.get("summary") or "")
     assert re.search(r"student|career", joined)
     assert re.search(r"previously|employee", joined)
     assert "Limitation of Liability" not in joined
@@ -335,6 +337,7 @@ def test_access_conflict_quotes_both_dates_from_fat_faq(retriever, store):
     assert "13" in lead and "14" in lead
     assert re.search(r"Nov\.?\s*13", blob, re.I)
     assert re.search(r"November 14|14th", blob, re.I)
+    assert not is_canned_conflict_lead(lead)
     cited = " ".join(
         f"{(c.get('citation') or {}).get('doc_id') or ''} {(c.get('citation') or {}).get('title') or ''}"
         for c in a.get("claims") or []
@@ -349,7 +352,12 @@ class _ByWhenAccessNova:
     def complete(self, system, user, **k):
         if "Verified claims" in (user or ""):
             return json.dumps(
-                {"answer": "Official sources list more than one request-by date; confirm with event support."}
+                {
+                    "answer": (
+                        "Official pages list two different request-by dates: Nov. 13, 2026 and November 14th. "
+                        "I cannot tell which deadline governs from these sources."
+                    )
+                }
             )
         m13 = re.search(r"\[(P\d+\.U\d+)\](.*Nov\.?\s*13[\s\S]{0,80})", user)
         return json.dumps(
@@ -413,6 +421,7 @@ def test_by_when_and_submitted_access_quote_both_dates(retriever, store):
         assert "13" in lead and "14" in lead, q
         assert re.search(r"Nov\.?\s*13", blob, re.I), q
         assert re.search(r"November 14|14th", blob, re.I), q
+        assert not is_canned_conflict_lead(lead), q
 
 
 def test_venue_paraphrase_salvage_does_not_invent_minutes(retriever, store):

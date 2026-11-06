@@ -1,7 +1,7 @@
 import type { ChatResponse, Claim, Note } from "@/services/api";
 
-/** Notes that are safety-critical and must stay on the primary answer card. */
-export const SAFETY_NOTE_KINDS = new Set(["unresolved_contradiction", "official_over_alumni"]);
+/** Status notes that stay on the primary card. Conflict evidence lives in View details. */
+export const SAFETY_NOTE_KINDS = new Set(["official_over_alumni"]);
 
 const MONTH_DATE =
   /\b(?:January|February|March|April|May|June|July|August|September|October|November|December|Jan|Feb|Mar|Apr|Jun|Jul|Aug|Sep|Sept|Oct|Nov|Dec)\.?\s+\d{1,2}(?:st|nd|rd|th)?(?:,\s*\d{4})?\b/gi;
@@ -94,49 +94,30 @@ export function conflictingDatePhrases(claims: Claim[] | undefined, docIds?: Set
   return [...byDay.keys()].sort((a, b) => a - b).map((d) => byDay.get(d) as string);
 }
 
-function leadFromPhrases(phrases: string[]): string {
-  return (
-    `The official sources disagree: one says ${phrases[0]} and the other says ${phrases[1]}. ` +
-    "Please confirm with AWS event support before relying on either date."
-  );
-}
+const CANNED_LEAD_INTERPOLATED =
+  /^The official sources disagree: one says .+ and the other says .+\.\s*Please confirm with AWS event support before relying on either (date|value)\.$/i;
+const CANNED_LEAD_FALLBACK =
+  /^The official sources disagree and neither overrides the other\.\s*Please confirm with AWS event support before relying on either value\.$/i;
 
-export function isConflictSummary(text: string | null | undefined): boolean {
-  const s = (text || "").trim();
-  if (!s) return false;
-  if (!/disagree/i.test(s)) return false;
-  if (/^\s*The deadline for all requests is/i.test(s)) return false;
-  return true;
-}
-
-export function conflictLead(answer: ChatResponse): string {
-  const phrases = conflictingDatePhrases(answer.claims, conflictDocIds(answer));
-  if (phrases.length >= 2) return leadFromPhrases(phrases);
-  if (isConflictSummary(answer.summary)) return (answer.summary || "").trim();
-  const note = (answer.notes || []).find((n) => n.kind === "unresolved_contradiction");
-  if (note?.text) return note.text;
-  return (
-    "The official sources disagree and neither overrides the other. " +
-    "Please confirm with AWS event support before relying on either value."
-  );
+export function isCannedConflictLead(text: string | null | undefined): boolean {
+  const s = (text || "").trim().replace(/\s+/g, " ");
+  return CANNED_LEAD_INTERPOLATED.test(s) || CANNED_LEAD_FALLBACK.test(s);
 }
 
 /**
  * Readable primary answer from already-verified fields only.
- * Unresolved contradictions always lead with disagreement and every cited value.
- * A one-sided LLM summary is never shown as the answer in that case.
+ * The backend LLM writes conflict answers. This layer never interpolates dates
+ * into a fixed warning sentence.
  */
 export function composePrimaryAnswer(answer: ChatResponse): string {
   if (isRefusalLike(answer)) {
     return (answer.message || answer.refusal || "").trim();
   }
-  if (answer.outcome_key === "unresolved_contradiction") {
-    const phrases = conflictingDatePhrases(answer.claims, conflictDocIds(answer));
-    if (phrases.length >= 2) return leadFromPhrases(phrases);
-    if (isConflictSummary(answer.summary)) return (answer.summary || "").trim();
-    return conflictLead(answer);
-  }
   const summary = (answer.summary || "").trim();
+  if (answer.outcome_key === "unresolved_contradiction") {
+    if (!summary || isCannedConflictLead(summary)) return "";
+    return summary;
+  }
   if (summary) return summary;
   // LLM writes the visible answer. Claims stay in View details — never concatenate
   // retrieved excerpts into a primary reply, and never invent a canned sentence.

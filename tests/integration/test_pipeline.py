@@ -5,7 +5,17 @@ import re
 from app.services.ask import ask
 from app.services.chat import chat
 from app.services.generator import BedrockGenerator
+from app.services.present import is_canned_conflict_lead
 from app.services.store import MemoryStore
+
+CONFLICT_PROSE = (
+    "Official accessibility pages list two different request-by dates: Nov. 13, 2026 and November 14th. "
+    "I cannot tell which deadline governs from these sources."
+)
+CANNED_CONFLICT_LEAD = (
+    "The official sources disagree: one says Nov. 13, 2026 and the other says November 14th. "
+    "Please confirm with AWS event support before relying on either date."
+)
 
 
 def test_citations_are_verified_against_source(retriever, store):
@@ -143,6 +153,8 @@ class _OneSidedDeadlineNova:
     name = "fake-nova-deadline"
 
     def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            return json.dumps({"answer": CONFLICT_PROSE})
         m13 = re.search(
             r"\[(P\d+\.U\d+)\](.*Nov\.?\s*13[\s\S]{0,80})",
             user,
@@ -183,13 +195,61 @@ def test_llm_onesided_deadline_summary_is_replaced_with_both_dates(retriever, st
     )
     assert a["outcome_key"] == "unresolved_contradiction"
     lead = a.get("summary") or ""
-    assert "disagree" in lead.lower()
     assert "13" in lead and "14" in lead
     assert not lead.lower().lstrip().startswith("the deadline for all requests is")
+    assert not is_canned_conflict_lead(lead)
+    assert lead.strip() != CANNED_CONFLICT_LEAD
     assert any(n.get("kind") == "unresolved_contradiction" for n in a.get("notes") or [])
+    note_blob = " ".join(n.get("text") or "" for n in a.get("notes") or [])
+    assert "awsreinvent-support" not in note_blob.lower()
     blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
     assert "13" in blob and "14" in blob
     assert "December 4" not in (a.get("summary") or "")
+
+
+class _ConflictProseNova:
+    name = "fake-nova-conflict-prose"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            return json.dumps({"answer": CONFLICT_PROSE})
+        m13 = re.search(r"\[(P\d+\.U\d+)\](.*Nov\.?\s*13[\s\S]{0,80})", user)
+        m14 = re.search(r"\[(P\d+\.U\d+)\](.*November 14th[\s\S]{0,80})", user)
+        assert m13 and m14
+        return json.dumps(
+            {
+                "answer": CONFLICT_PROSE,
+                "claims": [
+                    {
+                        "text": "The deadline for all requests is Nov. 13, 2026.",
+                        "source": m13.group(1),
+                        "quote": "The deadline for all requests is Nov. 13, 2026.",
+                    },
+                    {
+                        "text": "All requests must be received by November 14th.",
+                        "source": m14.group(1),
+                        "quote": "all requests must be received by November 14th.",
+                    },
+                ],
+            }
+        )
+
+
+def test_llm_conflict_prose_is_kept_and_is_not_a_template(retriever, store):
+    a = ask(
+        "When is the deadline to request accessibility accommodations?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_ConflictProseNova()),
+    )
+    lead = a.get("summary") or ""
+    assert a["outcome_key"] == "unresolved_contradiction"
+    assert lead == CONFLICT_PROSE
+    assert not is_canned_conflict_lead(lead)
+    assert "13" in lead and "14" in lead
+    blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
+    assert "13" in blob and "14" in blob
 
 
 class _EmptyClaimsNova:
@@ -199,6 +259,15 @@ class _EmptyClaimsNova:
         # First turns emit no claims (live grant_11/16). The salvage rewrite still
         # asks for a short answer from verified units.
         if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            if "21" in (user or "") and re.search(r"student|eligib", user or "", re.I):
+                return json.dumps(
+                    {
+                        "answer": (
+                            "Eligibility includes being at least 21 years of age; "
+                            "university students preparing for a career in technology are named among the criteria."
+                        )
+                    }
+                )
             return json.dumps(
                 {"answer": "The grant covers a conference pass, roundtrip flight, and hotel accommodations."}
             )
@@ -237,6 +306,8 @@ class _Dec4NoiseNova:
     name = "fake-nova-dec4"
 
     def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            return json.dumps({"answer": CONFLICT_PROSE})
         m13 = re.search(r"\[(P\d+\.U\d+)\](.*Nov\.?\s*13[\s\S]{0,80})", user)
         m_dec = re.search(r"\[(P\d+\.U\d+)\](.*December 4[\s\S]{0,40})", user)
         assert m13, "expected Nov. 13 unit"
@@ -311,9 +382,9 @@ def test_conflict_lead_uses_faq_nov_14_not_agenda_december_4(retriever, store):
     )
     assert a["outcome_key"] == "unresolved_contradiction"
     lead = a.get("summary") or ""
-    assert "disagree" in lead.lower()
     assert "13" in lead and "14" in lead
     assert "December" not in lead
+    assert not is_canned_conflict_lead(lead)
     blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
     assert "14" in blob
 
@@ -1040,11 +1111,13 @@ def test_accessibility_deadline_still_leads_with_both_dates(retriever, store):
     )
     assert a.get("outcome_key") == "unresolved_contradiction"
     lead = a.get("summary") or ""
-    assert "13" in lead and "14" in lead
     blob = " ".join((c.get("quote") or "") for c in a.get("claims") or [])
     assert "13" in blob
     assert re.search(r"14", blob)
     assert "November 14" in blob or "14th" in blob
+    assert not is_canned_conflict_lead(lead)
+    if lead:
+        assert "13" in lead and "14" in lead
     assert "####" not in blob
     assert all(len((c.get("quote") or "")) < 600 for c in a.get("claims") or [])
     assert any((c.get("citation") or {}).get("evidence_span") for c in a.get("claims") or [])
@@ -1099,6 +1172,7 @@ def test_student_claim_not_entailed_by_application_period_is_dropped(retriever, 
     joined = (summary + " " + blob).lower()
     assert re.search(r"student", joined, re.I)
     assert "21" in joined
+    assert "21" in summary
     assert "do not specify" not in joined
     assert "Limitation of Liability" not in summary
 
@@ -1297,6 +1371,7 @@ def test_accessibility_accommodation_submitted_keeps_both_dates(retriever, store
     assert "13" in lead and "14" in lead
     assert re.search(r"November 14|14th", blob, re.I)
     assert lead.strip()
+    assert not is_canned_conflict_lead(lead)
 
 
 def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):

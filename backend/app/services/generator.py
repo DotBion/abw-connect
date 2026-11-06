@@ -35,8 +35,9 @@ Rules:
 5. Passages labeled source_type=alumni_experience are personal experience. Never let them override official
    passages. If you cite them, the claim text must say it is personal experience.
 6. If official passages disagree on the value the question asks about, write a claim for EACH cited value;
-   do not pick a winner. The "answer" field must say the official sources disagree and include each cited
-   value (both dates, for example). Never lead with only one of the conflicting values. Do not treat
+   do not pick a winner. The "answer" field must name each conflicting verified value in your own words
+   and make the disagreement or uncertainty clear. Do not invent that one source overrides the other
+   unless a passage says so. Never lead with only one of the conflicting values. Do not treat
    unrelated dates in the same retrieved set as a disagreement about this question.
 7. Never use outside knowledge. Only if NO passage states a rule relevant to the question, return {"answer": "", "claims": []}.
 """
@@ -61,6 +62,9 @@ The answer is one or two short sentences (under 400 characters) that directly an
 Use only facts in the verified claims (their text and their quotes). Do not invent numbers, dates, or benefits that are not in those claims.
 Do not copy quotes or claim text as a document dump. Do not list every source clause.
 Include each verified fact that answers this question; do not keep only the first claim.
+If the claims conflict on the asked value, mention each verified value and the disagreement or uncertainty
+in your own words. Do not pick a winner. Do not say that neither source overrides the other unless the
+claims state that. Do not write a form letter.
 """
 
 SOURCE_ID_RE = re.compile(r"P\s*(\d+)(?:\s*[.]\s*U\s*(\d+))?", re.I)
@@ -388,6 +392,7 @@ class BedrockGenerator(Generator):
         claims,
         timeout_s: float | None = None,
         omitted: list[str] | None = None,
+        conflict: bool = False,
     ) -> str | None:
         """One extra LLM turn: write a short answer from verified claims (text + quote)."""
         rows = []
@@ -417,6 +422,13 @@ class BedrockGenerator(Generator):
                     "\nYour previous answer dropped verified facts the question asked for: "
                     f"{bits}\nInclude those facts. Still no new facts, no dump.\n"
                 )
+        if conflict:
+            user += (
+                "\nThe verified claims conflict on the value this question asks about. "
+                "Write a concise answer in your own words that names each verified conflicting value "
+                "and marks the disagreement or uncertainty. Do not pick a winner. "
+                "Do not invent an override. Do not paste quotes or write a form letter.\n"
+            )
         left = timeout_s if timeout_s is not None else min(8.0, max(self.budget_s, 3.0))
         raw = self.client.complete(ANSWER_ONLY_SYSTEM, user, timeout_s=max(left, 0.5), max_tokens=400)
         txt = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw or "", flags=re.S)

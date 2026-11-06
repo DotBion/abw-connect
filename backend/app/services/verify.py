@@ -506,6 +506,7 @@ def verify_summary(
     quotes: list[str],
     claim_texts: list[str] | None = None,
     question: str | None = None,
+    allow_uncertainty_negation: bool = False,
 ):
     """The direct-answer summary may only use facts from verified claims."""
     if not summary:
@@ -516,6 +517,10 @@ def verify_summary(
     blob_texts = [*(quotes or []), *(claim_texts or [])]
     have_years = set().union(*(_years(t) for t in blob_texts)) if blob_texts else set()
     missing = _numbers(summary) - q_nums
+    if allow_uncertainty_negation:
+        # Conflict prose may say "two dates" / "one page"; only digit/year facts must be sourced.
+        digits = set(re.findall(r"(?<![\w.])(\d+(?:\.\d+)?)", summary or ""))
+        missing = {n for n in missing if n in digits or _is_year(n)}
     year_miss = {n for n in missing if _is_year(n)} - have_years - q_nums
     other = {n for n in missing if not _is_year(n)}
     if other or year_miss:
@@ -530,7 +535,11 @@ def verify_summary(
     for label, needles in _SUMMARY_MARKERS:
         if any(n in s for n in needles) and not any(n in blob for n in needles):
             return False, f"summary mentions {label} not present in any verified claim"
-    if _has_negation(summary) and not any(_has_negation(t) for t in blob_texts):
+    if (
+        not allow_uncertainty_negation
+        and _has_negation(summary)
+        and not any(_has_negation(t) for t in blob_texts)
+    ):
         return False, "summary negation is not in any verified claim"
     if question:
         blob_toks = _expanded_toks(_distinctive_claim_toks(" ".join(blob_texts)))

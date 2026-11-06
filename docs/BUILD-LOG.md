@@ -2,7 +2,9 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F16 code `e360f05` (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) on PR #1, following live F15 `9f554ba` (journal pin `78cf246` not deployed). Live AWS **`9f554ba` is blob-proven: venue 4/4, access strict 4/4, other 7/7; grant 13/16 + stress 5/10 — NOT production-valid**. **F16 is mock-resolved only — not live validated.**
+**Current branch head at time of this note:** F17 on PR #1 (sha in the following pin commit). Live AWS last reported at **`e360f05`** (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) — see snapshot below. **F17 is mock-resolved only — not live validated. Do not deploy from this note.**
+
+**Environment replacement (audit, not an application failure):** The assistant code environment / parent box was replaced during audit. Scratch `/workspace` live traces from that box are not reliable or readable afterward. Reproducible evidence must live in Git (`tests/fixtures/live_*`, this journal). Lost local paths are not a product bug.
 
 How to read status:
 
@@ -17,11 +19,11 @@ Do not treat a mock pass as production-valid under Nova variation.
 
 ## Invariants (source-binding lessons)
 
-1. **The LLM writes the user-facing answer.** Retrieval and the verifier are rails. Do not invent a canonical grant sentence, a coverage formatter, or a join of claim texts as the primary reply.
+1. **The LLM writes every substantive user-facing answer**, including conflict warnings. Retrieval and the verifier are rails. Do not invent a canonical grant sentence, a coverage formatter, a conflict-lead template (even with interpolated dates), or a join of claim texts as the primary reply. Fixed UI/trace status labels belong in View details.
 2. **Never use retrieved excerpts as the primary answer or as LLM-failure fallback.** Long Terms/legal dumps were an explicit product failure. Evidence belongs in View details.
 3. **If there is no short verified LLM `answer` after bounded retries, refuse or show an unavailable label.** Salvaging with extractive concatenation made the product worse than a refusal.
 4. **Verify quotes against stored/retrieved text; snap punctuation and optional connectives; do not snap altered wording, numbers, or dates.**
-5. **Conflict presentation is question-scoped.** Genuine accessibility deadline disagreement (Nov. 13 vs November 14th) is an approved both-values lead. Unrelated agenda week dates are not a conflict answer to a travel-time question.
+5. **Conflict presentation is question-scoped and LLM-written.** Genuine official disagreements (for example accessibility Nov. 13 vs November 14th) must appear as an LLM sentence that names both verified values and the uncertainty. Code may extract dates/amounts for verify/repair. Unrelated agenda week dates are not a conflict answer to a travel-time question. A fixed template that replaces the whole answer for even one question still violates the no-hardcoding rule.
 6. **Mocks catch schema and presentation bugs. Repeated live trials catch model variation.** A fake Nova client is necessary and insufficient.
 
 ## Failures
@@ -256,7 +258,38 @@ Students scorer `hard_yes_with_conditional`: summary “Yes, students can apply 
 | rewrite pass-only vs complete | two short_answer variants; covering candidate kept |
 
 - **Verification:** `tests/integration/test_live_9f554ba_grant.py`; lexical paraphrases in `tests/unit/test_support.py`. `pytest -q`: **148 passed**. evals: **25 passed**. Frontend: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
-- **Status:** Mock-resolved. Live `9f554ba` grant **observed-fail**. F16 **pending live**.
+- **Status:** Mock-resolved. Live `e360f05` **executor-reported** (see snapshot); not locally re-inspected after environment replacement.
+
+### F17 — Canned conflict lead was a complete primary answer; no-hardcoding is every question
+
+- **Correction:** An earlier note treated the accessibility conflict lead as LLM prose. It was not. `conflict_lead_summary` (present.py) interpolated dates into a fixed sentence (`The official sources disagree: one says {a} and the other says {b}. Please confirm with AWS event support…`) plus a generic “neither overrides” fallback. `ask.py` replaced every unresolved-contradiction LLM summary with that string. The frontend `composePrimaryAnswer` duplicated the same interpolation. `ask.py` notes also composed a deadline + `awsreinvent-support@amazon.com` paragraph. **That template violated the owner rule even though it applied to one question and even though the dates were real retrieved facts.** Code may know generic dates as facts for verifying/repair; it must not compose the user-visible sentence.
+- **Also wrong:** refusal copy always ended with “Here's what I can answer:” even when the following list was empty or the current question had no answer. Student/eligibility visible answers could omit age 21 while claims still had 21 (`last_ok` rewrite kept an unaccepted candidate).
+- **Change:**
+  1. Delete composing `conflict_lead_summary`. Keep `dates_from_conflict_records` / fact tokens for verify. Reject the retired templates if they reappear.
+  2. Unresolved contradiction: keep an LLM summary only if `verify_conflict_summary` passes (both conflicting values present, each has a supporting quote, uncertainty/disagreement marked, not a dump, not the canned string, no silent winner). Otherwise rewrite via Nova `short_answer(conflict=True)` from verified claims. If both sides are still missing after salvage/injection, refuse honestly without picking a value. Unknown clash kinds escalate the same way. Do not require “neither overrides” unless an override is stored/verified.
+  3. Notes are View-details status labels (`Unresolved contradiction · title · title`). No support-email paragraph in the primary or the note body. Frontend no longer interpolates dates; canned templates are hidden; conflict callout is not a second primary sentence.
+  4. Refusal copy states inability; “Related questions I can try:” only when suggestions exist. No empty “Here's what I can answer:”.
+  5. Rewrite must not publish a summary that omits age 21 when student/eligibility claims have 21. Scoped grant coverage stays LLM-written (no benefit-sentence assembler).
+- **Aha:** A special-case primary that is “correct” for one FAQ still trains the product to answer from code. Validators must check *facts* (both values + sources), not accept a string template. Date extraction in the resolver is legitimate; expected written output in `present.py` is not.
+- **Held (do not regress):** independent Nov. 13 + November 14th quotes; venue-time not an event-date clash; hotel-room unspecified refusal; off-topic pizza; reapplication; grant F16 retrieve/slot gates.
+- **Verification:** `tests/unit/test_present.py` (paraphrases, money/age, reject canned/one-sided); pipeline onesided + conflict-prose + Dec4 noise; `frontend/lib/presentAnswer.test.ts`; eval `E3` no longer requires the word “disagree” or the template. `pytest -q`: **154 passed**. evals: **25 passed**. Frontend: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
+- **Status:** Mock-resolved. **Pending live** on a new deploy of this F17 commit. Do not treat `e360f05` live as F17.
+
+## Live snapshot (`e360f05`) — executor-reported; not locally inspected
+
+Copied from the live executor after the assistant environment was replaced. Git copy: `tests/fixtures/live_e360f05/REPORT.md`. This is **not** a claim that this agent opened the raw JSON.
+
+| Item | Reported value |
+| --- | --- |
+| Commit | `e360f0595be8cb9cd036f4175e7b7150fdfe39df` |
+| Git blobs / Lambda app / frontend | 169/169, 22/22, 22/22 |
+| Lambda CodeSha256 | `5YmHwC1l67F2x2uWEqIchnjltTn9UMvR90cG6q875bY=` |
+| Amplify | job 11 succeeded; Basic Auth preserved |
+| Cold n31 | grant **15/16**, venue **4/4**, access **strict 4/4**, other **7/7**; no quote >600; **not production-valid** |
+| grant_02 | hotel omitted cold; retry recovered |
+| Stress generic | **23/25**; all 3 expenses/pay paraphrases dropped hotel |
+| Students | visible age 21 omitted despite claims (scorer also flawed) |
+| Eligibility | coarse “not affiliated with AWS” — review, do not invent a stricter rule |
 
 ### F9 — Generator default / “answer only” UI
 
@@ -351,6 +384,9 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | Grant paraphrase support vs pizza | `tests/unit/test_support.py`, `test_natural_grant_wording_is_not_no_support`, `test_pizza_question_is_not_answered_from_grant_terms` |
 | No excerpt dump / no canned grant line | `tests/integration/test_pipeline.py` (timeout, empty claims, dump answer, extractive summary), `frontend/lib/presentAnswer.test.ts` |
 | Accessibility both dates, not Dec 4 / Nov 29 | `tests/unit/test_present.py`, `test_conflict_lead_uses_faq_nov_14_not_agenda_december_4`, `tests/api/test_health_chat.py`, eval `E3` |
+| LLM conflict prose, not canned lead (F17) | `test_llm_conflict_prose_is_kept_and_is_not_a_template`, `test_llm_onesided_deadline_summary_is_replaced_with_both_dates`, `verify_conflict_summary` paraphrases/money/age |
+| Student/elig visible age 21 (F17) | `test_student_claim_not_entailed_by_application_period_is_dropped`, `test_fat_chunk_*`, eval `E16` |
+| No empty “Here's what I can answer:” (F17) | `tests/unit/test_rewrite_smalltalk.py` |
 | Venue-time not a week-date conflict | `tests/unit/test_resolver.py`, `test_venue_time_*`, eval `E6` |
 | Year token vs date snippet (F11) | `test_event_year_*`, `test_when_is_reinvent_does_not_refuse_on_year_token`, eval `E14` |
 | Question-scoped a11y clash vs travel (F11) | `test_venue_paraphrases_*`, eval `E13` |
@@ -387,6 +423,7 @@ Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live
 
 - Extractive or “all retrieved units” as the visible answer.
 - A special-case string for “what does the grant cover?”.
+- A fixed conflict-lead sentence interpolating dates, or a generic “neither overrides” fallback, as the primary answer — even for one question.
 - Building the primary sentence by concatenating verified claims in the UI.
 - Treating every date in the retrieved set as a conflict for the current question.
 - Calling mock-green “production-valid” without a fresh live batch on that commit.
