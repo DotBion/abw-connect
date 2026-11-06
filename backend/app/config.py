@@ -45,3 +45,28 @@ CORS_ORIGINS = [
 def use_aws() -> bool:
     """Real AWS is opt-in. Tests and local MVP stay on the mock retriever/store/LLM."""
     return os.environ.get("ABW_USE_AWS", "").strip().lower() in {"1", "true", "yes", "on"}
+
+
+def _ok_git_sha(value: str) -> bool:
+    return bool(value) and all(c in "0123456789abcdefABCDEF" for c in value) and 7 <= len(value) <= 40
+
+
+def deploy_git_sha() -> str | None:
+    """Commit identity for /api/health. Never a secret.
+
+    Prefer ABW_GIT_SHA (plain hex, set at deploy). Else a file stamped into the
+    Lambda zip by scripts/package_lambda.sh. Missing is allowed — live QA then
+    cannot prove the running SHA from the API alone.
+    """
+    raw = (os.environ.get("ABW_GIT_SHA") or "").strip()
+    if _ok_git_sha(raw):
+        return raw[:40]
+    try:
+        from . import _build_meta  # stamped at package time; absent in git
+
+        stamped = str(getattr(_build_meta, "GIT_SHA", "") or "").strip()
+        if _ok_git_sha(stamped):
+            return stamped[:40]
+    except Exception:
+        pass
+    return None

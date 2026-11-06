@@ -297,6 +297,19 @@ describe("formatHealthStatus", () => {
     assert.match(label, /12 local docs/);
     assert.match(label, /mock/);
   });
+
+  it("appends a short git sha when health reports one", () => {
+    const label = formatHealthStatus({
+      mock: false,
+      retriever: "bedrock",
+      documents: 0,
+      default_generator: "llm:bedrock:amazon.nova-lite-v1:0",
+      knowledge_base: true,
+      git_sha: "17b43c7972cfb88a357070e76284a735a5f344d6",
+    });
+    assert.match(label, /17b43c7/);
+    assert.equal(/0 docs/i.test(label), false);
+  });
 });
 
 describe("shortGenerator", () => {

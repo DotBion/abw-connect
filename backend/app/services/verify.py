@@ -153,6 +153,8 @@ _SYNONYM = {
     "november": ["nov"],
     "dec": ["december"],
     "december": ["dec"],
+    "student": ["students"],
+    "students": ["student"],
 }
 
 _BULLET_CONT = re.compile(

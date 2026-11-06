@@ -13,6 +13,12 @@ trap cleanup EXIT
 mkdir -p "$OUT_DIR"
 python3 -m pip install -q -r "$ROOT/backend/requirements.txt" -t "$STAGE"
 cp -R "$ROOT/backend/app" "$STAGE/app"
+# Stamp the packing commit into the zip so /api/health can report it.
+# No secrets. Optional Lambda env ABW_GIT_SHA overrides this file.
+SHA="$(git -C "$ROOT" rev-parse HEAD 2>/dev/null || true)"
+if [[ "$SHA" =~ ^[0-9a-fA-F]{7,40}$ ]]; then
+  printf 'GIT_SHA = "%s"\n' "$SHA" > "$STAGE/app/_build_meta.py"
+fi
 # Keep the bundle small: skip bytecode and tests.
 find "$STAGE" -type d -name "__pycache__" -prune -exec rm -rf {} +
 ( cd "$STAGE" && zip -qr "$OUT_DIR/$ZIP_NAME" . )

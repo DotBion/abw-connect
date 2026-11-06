@@ -93,5 +93,12 @@
     "question": "Who is eligible for the All Builders Welcome Grant?",
     "expect": "answer",
     "must_match": ["21", "student|career"]
+  },
+  {
+    "id": "E16-students",
+    "question": "Can students apply for the All Builders Welcome Grant?",
+    "expect": "answer",
+    "must_match": ["student"],
+    "must_not_match_official": ["Limitation of Liability"]
   }
 ]

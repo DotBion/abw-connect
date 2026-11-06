@@ -47,6 +47,8 @@ EXPAND = {
     "venues": ["properties", "venue"],
     "properties": ["venues", "venue"],
     "long": ["minutes", "time"],
+    "student": ["university", "eligibility", "career"],
+    "students": ["university", "eligibility", "career"],
 }
 
 HEADING = re.compile(r"^(#{2,4})\s+(.*)$")

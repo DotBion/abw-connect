@@ -10,7 +10,14 @@ from typing import Any
 
 from ..config import MIN_SCORE, OFF_TOPIC_SCORE, DEFAULT_EVENT_YEAR
 from . import smalltalk
-from .generator import bind_claim_source, get_generator, normalize_generated_claim, source_passage_id, unit_texts
+from .generator import (
+    _overlap,
+    bind_claim_source,
+    get_generator,
+    normalize_generated_claim,
+    source_passage_id,
+    unit_texts,
+)
 from .resolver import facts, resolve
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
@@ -215,6 +222,38 @@ def _resolve_chunk(cl: dict, active: list[dict]):
     return None, None
 
 
+def _timeout_error(gen_error: str | None) -> bool:
+    s = (gen_error or "").lower()
+    return "timeout" in s
+
+
+def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
+    """Last resort: short retrieved units that overlap the question.
+
+    Used only when the LLM produced no verified claim. Units stay sentence/bullet
+    sized so Terms dumps never become the answer. The visible sentence is still
+    written by short_answer when a writer exists.
+    """
+    scored: list[tuple[int, int, int, str]] = []
+    for pi, c in enumerate(chunks or []):
+        if c.get("source_type") != "official":
+            continue
+        for ui, t in unit_texts(c):
+            if len(t) < 24 or len(t) > 400:
+                continue
+            if re.search(r"#{2,}", t) or llm_answer_is_dump(t):
+                continue
+            n = _overlap(question, t)
+            if n <= 0:
+                continue
+            scored.append((n, pi, ui, t))
+    scored.sort(key=lambda row: -row[0])
+    out = []
+    for _n, pi, ui, t in scored[:8]:
+        out.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="short_unit"))
+    return out
+
+
 def _collect_verified(raw, active, retriever):
     pages: dict[str, str] = {}
     claims, dropped = [], []
@@ -283,7 +322,7 @@ def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list
 def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: list, gen_error) -> str | None:
     """Bounded LLM rewrite from the question plus verified claim text and quotes."""
     writer = getattr(gen, "short_answer", None)
-    if not callable(writer) or gen_error is not None:
+    if not callable(writer) or _timeout_error(gen_error):
         return None
     last_ok = None
     omitted = None
@@ -490,8 +529,25 @@ def ask(
                 )
 
     claims, dropped = _collect_verified(raw, active, retriever)
+    llm_had_claims = bool(claims)
+    if not claims and not _timeout_error(gen_error):
+        salvage = _short_evidence_claims(question, active)
+        extra, extra_dropped = _collect_verified(salvage, active, retriever)
+        dropped.extend(extra_dropped)
+        if extra:
+            dropped.append(
+                dict(
+                    text="",
+                    source="salvage",
+                    quote="",
+                    reason="llm claims empty; bound short retrieved units",
+                )
+            )
+            claims = extra
 
-    summary = getattr(gen, "summary", None) if gen_error is None else None
+    # A sentence whose LLM claims all died must not be kept and re-checked
+    # against unrelated salvage quotes (live student false-yes / suite negative).
+    summary = getattr(gen, "summary", None) if (gen_error is None and llm_had_claims) else None
     if res["outcome"] == "unresolved_contradiction" and claims:
         # Never publish a one-sided LLM summary when official sources conflict.
         if summary:

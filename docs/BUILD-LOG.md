@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `17b43c7` (PR #1), F11 evidence-binding on top of completeness `8d41fdf`. Docs-only `31a2392` is not a code fix. **Not production-valid** until a live re-run on this commit.
+**Current branch head at time of this note:** F11 `17b43c7` plus F12 salvage/health-sha (PR #1). Live AWS at this writing is **`8d41fdf`**, not this head. Docs-only `31a2392` is not a code fix. **Not production-complete.**
 
 How to read status:
 
@@ -100,11 +100,11 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Root cause:** (1) Nova often glues the Program Benefits intro onto a **later** bullet, skipping items in between — not a contiguous source span, so flight/hotel claims died. (2) `short_answer` was given **quotes only**, not the question plus verified claim text, so it restated the first surviving fragment. (3) Completeness was not checked against in-scope verified claims (a pass-only sentence could stand in for a coverage question). Must not require hotel on a flight-only question, and must not accept a flight claim whose quote is only the pass bullet.
 - **Change (`8d41fdf`, not `ad4808f` and not docs-only `31a2392`):** Locate a quote by its source **suffix** when the intro was spliced (never drop trailing content words). If the match is a list header/bullet, extend through **sibling bullets only** (not the next legal paragraph). Bind URL / title / doc id when `source` is not a P-id, preferring quote alignment so a wrong title cannot steal a Terms quote. Distinctive claim tokens must appear in the snapped span. Rewrite from **question + verified claim text and quote**, two bounded turns, no dump, no canned grant sentence. `summary_covers_question` requires in-scope verified facts; question overlap uses same-fact synonyms (`airfare`/`flight`) not retrieval `EXPAND` (`cover`→hotel). Unrelated venue-time questions still skip agenda date clashes. Empty claims still refuse; claims-exist no longer publishes a first-claim-only rewrite when more verified facts answer the question.
 - **Verification:** Mock — `test_live_grant03_spliced_flight_quote_still_verifies`, `test_live_grant03_pass_quote_expands_through_sibling_bullets`, `test_live_grant03_partial_quotes_keep_complete_llm_answer`, `test_live_ad4808_fixture_quotes_now_verify`, `test_rewrite_recovers_when_first_turn_keeps_only_first_claim`, `test_flight_only_intent_does_not_force_hotel_into_answer`, `test_flight_claim_with_pass_only_quote_is_not_verified`, `test_rewrite_does_not_accept_unsupported_invented_facts`, `test_bind_claim_source_recovers_url_and_doc_id`, `test_typed_grant_questions_are_supported_without_blank_or_dump`, existing conflict/venue tests. `pytest -q`: 99 passed. evals: 21 passed. Frontend tests: 19 passed. `tsc --noEmit` clean.
-- **Status:** Mock-resolved. **Pending live** on a deploy of `8d41fdf` (or later). Do not treat `ad4808f` as semantically complete. Completeness was not re-measured on the independent 37-call live suite below; that suite targeted `ad4808f`.
+- **Status:** Mock-resolved. **Live-observed on `8d41fdf`:** not a full fix. Grant **11/20** (regression vs `ad4808f` 17/20 format). See F12. Do not treat `ad4808f` or `8d41fdf` as semantically complete.
 
 ### F11 — Independent live `ad4808f` 37-call suite (binding, not completeness)
 
-- **Observed (live `ad4808f`, independent of the grant/venue/deadline format batch in F10; raw `tests/fixtures/live_ad4808_qa/REPORT.md`):** 37 calls, **22 pass / 4 defect / 11 fail**. Not a re-run of `8d41fdf` (still pending live).
+- **Observed (live `ad4808f`, independent of the grant/venue/deadline format batch in F10; raw `tests/fixtures/live_ad4808_qa/REPORT.md`):** 37 calls, **22 pass / 4 defect / 11 fail**. Completeness SHA `8d41fdf` was live-measured later (F12). F11 binding code (`17b43c7`) is still pending live.
   - Grant exact (20): 17 pass; **grant-02/05/17 omit hotel**. Retrieval had the hotel bullet. `llm_attempts` `parsed=repaired` then `short_answer` rewrote from the two surviving claims. QA hypothesis: JSON repair dropped the last (hotel) claim; summary verify then rejected the three-benefit sentence. Not a canned-line failure.
   - Venue exact (3): pass, thin.
   - Venue paraphrases (3): fail. (1) no valid JSON, Sessions FAQ dump as the claim, conflict lead. (2) wayfinding claim verified, then **replaced: unresolved contradiction** with the Nov. 13 / November 14th accessibility deadline. (3) accessible-transport claims overridden by the same deadline clash.
@@ -123,7 +123,27 @@ Do not treat a mock pass as production-valid under Nova variation.
   6. Sentence clip split on `Nov.` (abbreviation).
 - **Change (`17b43c7`, orthogonal to F10 suffix-snap / completeness):** Year tokens may be satisfied by the snapped quote **or** the evidence page (document text, title, `event_year`). Date-only clashes require the question slot to match the conflicting passages; genuine accessibility Nov. 13 vs November 14th still conflicts. Verify on the aligned span, then **clip the published quote** to the supporting sentence — or keep a lettered/bullet **list passage** — never a heading dump; both conflict dates stay as their own sentences with spans. List expand walks **backward first**; only headers / lettered criteria expand to siblings (a lone pass bullet still cannot verify a flight claim). Fragments such as `("Event Location")` expand to the containing line. Claim core tokens (len≥6) plus negation must appear in the span. `json_repair` drops the last claim only if that claim is incomplete. Summary `question=` rejects question-term leakage. No canned grant line, no claim-join primary, no extractive dump fallback.
 - **Verification:** Mock — `test_event_year_*`, `test_when_is_reinvent_does_not_refuse_on_year_token`, `test_venue_paraphrases_*`, `test_accessibility_deadline_still_leads_with_both_dates`, `test_student_claim_not_entailed_*`, `test_hotel_suite_*`, `test_who_is_eligible_*`, `test_eligibility_d_quote_expands_to_earlier_list_items`, `test_clip_quote_drops_heading_dump_to_supporting_sentence`, `test_parse_llm_json_repair_does_not_drop_complete_last_claim`, `test_event_location_single_vs_double_quotes_match`; evals E3, E6, E11, **E13–E15**. `pytest -q`: 116 passed. evals: 24 passed. Frontend tests: 19 passed. `tsc --noEmit` clean.
-- **Status:** Mock-resolved. **Not production-valid.** Independent of F10 live completeness. Re-run the 37-call suite on a deploy of this commit.
+- **Status:** Mock-resolved. **Pending live** (F11 is `17b43c7`, not the `8d41fdf` deploy). The `8d41fdf` live suite **confirms** the F11 classes still fail on that SHA: venue paraphrases overridden by Nov. 13/14, year-token refusal, access dumps / Nov 14 unquoted, suite negative, eligibility not full A–D. Independent of F10 live completeness. Re-run on a deploy of this branch.
+
+### F12 — Live `8d41fdf` production suite (not a green release)
+
+- **Deploy identity (code-only; no IAM / resource-config change):** commit `8d41fdfc90d2084ae05fe1c742040ad586829983`. Lambda 2026-11-06 **01:09:58 EST**, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo2E6QzoTMUMHovxI=`. Amplify job **6 SUCCEED**; Basic Auth true; frontend noauth HTTP 401. Health: `ok`, mock=false, bedrock. **`/api/health` had no commit/version field** (`health_has_version_field=False`); SHA is from deploy logs only. Raw report copied to `tests/fixtures/live_8d41fdf/REPORT.md` (source path `/workspace/abw-deploy/live-8d41fdf/` was not mounted on this agent; `RESOURCES.md` / `raw/` were not available here).
+- **Observed:** Grant **11/20**. Venue **2/5**. Accessibility **4/4** with dump/quote defects (not a clean pass). Widened other **5/7** if refusals are counted as PASS — **do not**. Not production-complete.
+  - Grant pass (11): 01,02,04,05,07,08,09,12,14,15,19. Several are `repaired` without `short_answer` and keep pass+flight+hotel — suffix snap helped when Nova emitted three claims. **grant_08** travel-benefits question: pass+flight, hotel false, marked PASS (question-scoped; hotel not required). **grant_09** “travel and lodging”: summary “covers travel and lodging” with P/F/H False/False/True — thin.
+  - Grant fail (9): **03,06,10** missing flight+hotel, pass-only, `repaired`+`short_answer` (same class as ad4808 grant_03). **13,18,20** missing hotel, pass+flight, `repaired`+`short_answer`. **11,16** refused the exact coverage question (`repaired=False`, `short=False`, empty summary) — F8 recurrence; refusal is a **fail**, not a safe green. **17** dump: summary has all three benefits but an overlong claim quote.
+  - Venue exact 01–02: pass, thin “additional time…”. Paraphrases 03–05: **fail**. 03 dump + non-date conflict lead. 04–05 **false_conflict_accessibility** (Nov. 13 vs November 14th replaced wayfinding / accessible-transport answers).
+  - Access 01–04: both dates, no Dec 4; **dump=True, nov14_quoted=False**. Headline OK; evidence poorly bound. Count as defect, not live-confirmed-fixed for quotes.
+  - ctrl_dates: refuse, year-as-count (same class as independent ad4808 QA).
+  - ctrl_france: off_topic PASS.
+  - student ×2: report matrix PASS — actually **refused** (“couldn't find a clear, source-backed answer”). Safer than the ad4808 false-yes, **not** a grounded answer. Criterion B states university students. Do not score refusal as universal green.
+  - elig: report PASS — summary about AWS employees / family (criteria E/F), **not proven A–D** (21 / student-or-career / barriers / prior grant).
+  - hotel_room: FAIL unsupported negative against the hotel bullet.
+  - prior: PASS (qualifier may still drop “same Event”).
+  - Incapacity probe: refused, 0 claims. Docs lack that policy → refuse rather than invent. Acceptable; not a grounded policy answer.
+- **Root cause / aha:** `8d41fdf` completeness is **not** a grant-green SHA. Suffix snap + rewrite recovered some three-benefit answers and still lost hotel/flight when those claims never verified; `short_answer` then narrowed. Empty LLM JSON (11/16) still hard-refused instead of binding short official bullets. Stricter distinctive checks stopped the student false-yes **and** refused a question the Terms do answer. Venue/year/dump/suite classes were never fixed on this SHA (that is F11, un-deployed). Scoring refusals as PASS hid student/elig gaps.
+- **Change (this commit, on top of F11):** (1) If LLM claims are empty and the error is not a timeout, bind **short** overlapping official units (≤400 chars, no `####`/dump markers) and rewrite the visible sentence from those verified units. Discard the dead LLM summary so it cannot be re-justified against unrelated salvage quotes. Timeout still refuses (no Terms dump). (2) `/api/health` `git_sha`: optional env `ABW_GIT_SHA` (hex only) or `_build_meta.py` stamped by `scripts/package_lambda.sh`. Not a secret; no IAM; missing stays `null`. (3) Retrieval `student`→university/eligibility. No canned grant line.
+- **Verification:** Mock — `test_llm_empty_claims_refuses_instead_of_dumping_terms` now asserts no dump and no hard refuse when short units exist; timeout test unchanged; `test_health_reports_git_sha_from_env`; student/suite/eligibility/year/venue tests from F11; eval **E16-students**. `pytest -q`: 118 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean.
+- **Status:** Mock-resolved. **Pending live** on a deploy of this branch. Live-confirmed identity for the failures above is **`8d41fdf`** only. F11 classes are still pending live.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -157,6 +177,18 @@ Not a re-run of `8d41fdf`. Report: `tests/fixtures/live_ad4808_qa/REPORT.md`. Co
 | France / prior | 2 | pass | Unchanged |
 | **Total** | **37** | **22 / 4 defect / 11 fail** | Mock-resolved; **not production-valid** |
 
+## Live snapshot (`8d41fdf`) — production, not complete
+
+Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo2E6QzoTMUMHovxI=`, Amplify job 6 SUCCEED, Basic Auth true, noauth 401. Report: `tests/fixtures/live_8d41fdf/REPORT.md`. Combine with `ad4808f` format batch as “format was cleaner on ad4808; 8d41 completeness did not make grant green.”
+
+| Group | Live on `8d41fdf` | How to read it |
+| --- | --- | --- |
+| Grant | **11/20** | 9 fail: 03/06/10 pass-only; 13/18/20 no hotel; 11/16 **refused** (fail); 17 dump quote. Regression vs ad4808 17/20 format. |
+| Venue | **2/5** | Exact pass thin. Paraphrases 3 fail (false a11y conflict / dump). |
+| Accessibility | **4/4** defect | Both dates kept. Dump; Nov 14 unquoted. Not live-confirmed-fixed for evidence. |
+| Dates / suite / students / elig | refuse / unsupported neg / refuse / E–F only | Student refusal ≠ pass. Elig not full A–D. Year rule still refuses. |
+| France / prior / incapacity | pass / pass / refuse | Incapacity: no policy in docs, refuse OK. |
+
 ## Live snapshot (`7450b56`) — historical
 
 | Suite | Result | Notes |
@@ -188,6 +220,9 @@ Not a re-run of `8d41fdf`. Report: `tests/fixtures/live_ad4808_qa/REPORT.md`. Co
 | Sentence/list evidence not dumps (F11) | `test_clip_quote_*`, `test_accessibility_deadline_still_leads_with_both_dates` |
 | Entailment students/suite; eligibility A–D (F11) | `test_student_*`, `test_hotel_suite_*`, `test_who_is_eligible_*`, `test_eligibility_d_*`, eval `E11` `E15` |
 | Repair must not drop a complete last claim (F11) | `test_parse_llm_json_repair_does_not_drop_complete_last_claim` |
+| Empty LLM claims salvage short units (F12) | `test_llm_empty_claims_refuses_instead_of_dumping_terms` (no dump, no hard refuse); timeout still refuses |
+| Health git_sha (F12) | `test_health_reports_git_sha_from_env`, `frontend/lib/presentAnswer.test.ts` |
+| Students grounded vs false-yes (F12) | eval `E16-students`; `test_student_claim_not_entailed_by_application_period_is_dropped` |
 | Grant coverage semantics (mock extractive claims) | eval `E2` in `evals/questions.json` |
 | Multi-turn / history not evidence | `evals/chat_cases.json`, `tests/test_evals.py` |
 | LLM default | `frontend/lib/generatorMode.ts`, `frontend/lib/generatorMode.test.ts` |
@@ -203,5 +238,6 @@ Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live
 - Building the primary sentence by concatenating verified claims in the UI.
 - Treating every date in the retrieved set as a conflict for the current question.
 - Calling mock-green “production-valid” without a fresh live batch on that commit.
+- Counting a source-backed refusal as a pass when the documents do answer (students, grant_11/16).
 
 `docs/HLD.md` still mentions extractive timeout fallback; that path was removed for LLM mode in `7450b56`. Prefer this journal + `ask.py` / `generator.py` over that HLD line until the HLD is updated.

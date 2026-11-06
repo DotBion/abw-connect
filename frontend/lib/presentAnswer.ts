@@ -12,6 +12,7 @@ export type HealthInfo = {
   documents: number;
   default_generator?: string | null;
   knowledge_base?: boolean;
+  git_sha?: string | null;
 };
 
 export function isRefusalLike(answer: Pick<ChatResponse, "refused" | "kind">): boolean {
@@ -177,13 +178,21 @@ export function shortGenerator(name: string | null | undefined): string {
  * Status-bar label. In AWS/Bedrock mode the local lexical index is unused, so
  * `documents` is often 0 and must not be shown as "0 docs".
  */
+function _shortSha(value: string | null | undefined): string {
+  const hex = (value || "").replace(/[^0-9a-f]/gi, "");
+  return hex.length >= 7 ? hex.slice(0, 7) : "";
+}
+
 export function formatHealthStatus(h: HealthInfo): string {
   const gen = shortGenerator(h.default_generator);
   const kb = h.knowledge_base === true || (!h.mock && h.retriever === "bedrock");
+  const sha = _shortSha(h.git_sha);
   if (kb) {
-    return gen ? `Knowledge base · Bedrock Retrieve · ${gen}` : "Knowledge base · Bedrock Retrieve";
+    const base = gen ? `Knowledge base · Bedrock Retrieve · ${gen}` : "Knowledge base · Bedrock Retrieve";
+    return sha ? `${base} · ${sha}` : base;
   }
   const docs = `${h.documents} local doc${h.documents === 1 ? "" : "s"}`;
   const mock = h.mock ? "mock" : h.retriever;
-  return gen ? `${docs} · ${mock} · ${gen}` : `${docs} · ${mock}`;
+  const base = gen ? `${docs} · ${mock} · ${gen}` : `${docs} · ${mock}`;
+  return sha ? `${base} · ${sha}` : base;
 }

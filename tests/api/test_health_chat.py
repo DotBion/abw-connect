@@ -10,6 +10,21 @@ def test_health_mock_mode(client):
     assert body["documents"] >= 1
     assert body["retriever"] == "local"
     assert body.get("knowledge_base") is False
+    assert "git_sha" in body
+
+
+def test_health_reports_git_sha_from_env(client, monkeypatch):
+    monkeypatch.setenv("ABW_GIT_SHA", "17b43c7972cfb88a357070e76284a735a5f344d6")
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["git_sha"] == "17b43c7972cfb88a357070e76284a735a5f344d6"
+
+
+def test_health_ignores_non_hex_git_sha(client, monkeypatch):
+    monkeypatch.setenv("ABW_GIT_SHA", "not-a-secret-but-not-hex")
+    r = client.get("/api/health")
+    assert r.status_code == 200
+    assert r.json()["git_sha"] is None
 
 
 def test_chat_answers_eligibility(client):

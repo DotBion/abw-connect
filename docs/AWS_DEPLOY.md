@@ -52,6 +52,7 @@ Use placeholders for ids and origins. Values below match the deployed MVP knobs 
 | `GENERATOR_MODE` | `auto` | Backend stays auto; the UI defaults to LLM and POSTs `mode: llm`. |
 | `LLM_TIMEOUT_S` | `15` | Then extractive fallback. |
 | `CORS_ORIGINS` | `https://YOUR_AMPLIFY_DOMAIN` | Comma-separated if more than one origin. |
+| `ABW_GIT_SHA` | packing commit hex | Optional. `/api/health` `git_sha`. Not a secret. `scripts/package_lambda.sh` also stamps `_build_meta.py` into the zip. No IAM change. |
 
 Optional (only if you override defaults): `REWRITE_TIMEOUT_S`, `ABW_RETRIEVE_K`, `S3_KB_BUCKET`, `S3_KB_PREFIX`, `BEDROCK_DATA_SOURCE_ID`.
 

@@ -2,7 +2,14 @@ from __future__ import annotations
 
 from fastapi import APIRouter, HTTPException
 
-from ..config import DEFAULT_EVENT_YEAR, GENERATOR_MODE, LLM_TIMEOUT_S, use_aws, BEDROCK_MODEL_ID
+from ..config import (
+    BEDROCK_MODEL_ID,
+    DEFAULT_EVENT_YEAR,
+    GENERATOR_MODE,
+    LLM_TIMEOUT_S,
+    deploy_git_sha,
+    use_aws,
+)
 from ..models.schemas import ChatIn, FeedbackIn, UnansweredIn
 from ..services.chat import chat
 from ..services.generator import get_generator
@@ -42,6 +49,7 @@ def health():
         default_event_year=DEFAULT_EVENT_YEAR,
         unanswered=len(store.list_unanswered()),
         feedback=len(store.list_feedback()),
+        git_sha=deploy_git_sha(),
     )
 
 

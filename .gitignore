@@ -42,3 +42,4 @@ evals/.cache/
 # Local AWS packaging — never commit bundles or staging zips
 lambda-dist/
 *.zip
+backend/app/_build_meta.py
