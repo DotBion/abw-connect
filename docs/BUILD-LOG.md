@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `ad4808f` (PR #1). Redeploy and re-run live suites after this commit. Docs-only `31a2392` is not a code fix.
+**Current branch head at time of this note:** code after live `ad4808f` (PR #1). Docs-only `31a2392` is not a code fix. Redeploy and re-run live suites after this commit. **Not production-valid.**
 
 How to read status:
 
@@ -81,7 +81,7 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Root cause:** One numeric floor was used for lexical BM25 and Bedrock Retrieve. Distinctive-token coverage required query words like `included` / `pay` / `airfare` / `lodging` / `receive` to appear verbatim in Terms (which say `benefits` / `flight` / `hotel`).
 - **Change:** Deployed Lambda still uses `ABW_MIN_SCORE=0.25` (Bedrock 0–1). `EXPAND` now maps those natural grant paraphrases onto Terms tokens. Pizza / off-topic distinctive tokens still fail support. No always-supported shortcut.
 - **Verification:** Mock — `tests/unit/test_support.py`; `test_natural_grant_wording_is_not_no_support` (including “Please tell me: What does the All Builders Welcome Grant cover?”); `test_pizza_question_is_not_answered_from_grant_terms`; eval `E8`. `pytest -q`: 87 passed. `PYTHONPATH=backend python3 -m evals.run_evals`: 21 passed.
-- **Status:** Mock-resolved. Pending live on the grant_17 wording class.
+- **Status:** Mock-resolved. Live `ad4808f` grant **0/20** `no_support` (grant_17 package wording answered, not refused). Support-check class live-confirmed-fixed on that batch; content completeness is F10.
 
 ### F8 — Short LLM answer missing / unusable source ids while claims exist
 
@@ -89,7 +89,18 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Root cause:** (1) Generator treated `bad_source` (title instead of `P{n}.U{m}`) as fatal and discarded the whole attempt even when the quote was in the passage. (2) After dump fallback was removed, Nova sometimes returned verified claims with an empty or dump-shaped `answer`; UI correctly does not concatenate claims, so the card stayed blank. (3) Arbitrary trailing-token drops in `locate()` would have been the wrong way to “fix” quote mismatch — they also accepted altered wording (`Program Perks`, `it's` vs `its`).
 - **Change (`ad4808f`, not docs-only `31a2392`):** Recover passage ids from quotes when the model names a title (`bind_claim_source` / `assign_source_from_quote`); keep claims across retries instead of discarding the attempt. If claims verify but `answer` is missing or a dump, one bounded `short_answer` turn writes a sentence from **verified quotes only**. LLM still decides the visible wording. No extractive dump, no canned grant formatter, no claim-join. Genuine unresolved conflicts still replace the summary with the both-values lead. Quote locate strips only source labels (`[P1]`, trailing `(P1)`), not content words.
 - **Verification:** Mock — `test_venue_bad_source_every_retry_still_answers`; `test_title_source_does_not_discard_the_whole_llm_attempt`; `test_live_quote_mismatch_p_only_and_curly_quotes_still_verifies`; `test_live_quote_mismatch_p_only_prefix_and_curly_quotes`; `test_empty_llm_answer_recovers_short_summary_from_verified_quotes`; dump path now recovers a short LLM sentence (`test_llm_passage_dump_is_not_used_as_primary_answer`); Perks / `it's` guards still fail (`test_altered_program_benefits_wording_still_fails`, `test_its_contraction_does_not_match_its_without_apostrophe`); accessibility conflict tests unchanged. `pytest -q`: 87 passed. Frontend `npm test`: 19 passed. `tsc --noEmit` clean.
-- **Status:** Mock-resolved. Pending live. Highest remaining product gap is Nova variation on a fresh deploy of **this** commit, not `31a2392`.
+- **Status:** Mock-resolved. Live `ad4808f`: format **20/20 grant, 5/5 venue, 4/4 deadline**; **0 refusals, 0 empty summaries, 0 dumps**. Title-as-source / empty-card class live-confirmed-fixed on that batch. Recovered answers can still be **semantically incomplete** (F10).
+
+### F10 — Recovered short answers omit verified benefits (`ad4808f`)
+
+- **Observed (live `ad4808f`, raw batch `tests/fixtures/live_ad4808/REPORT_2709.md`):** Format quality **20/20 grant, 5/5 venue, 4/4 deadline**. No refusals, no empty cards, no Terms dumps. Semantic misses on grant coverage:
+  - `grant_03` (`grant_03_752d.json`) Q *What does the ABW Grant cover?* → “full conference pass to the Event you applied for.” Flight claim dropped (`quote is not a substring`); hotel only in the original LLM `answer`, then `verify_summary` dropped that answer (`summary mentions hotel not present in any verified claim`); `short_answer` rewrote from the surviving pass quote.
+  - `grant_08` (`grant_08_9e40.json`) Q *What benefits does the ABW grant include?* → pass + roundtrip flight. No hotel claim survived; original three-benefit `answer` dropped; rewrite from remaining quotes.
+  - `grant_17` (`grant_17_f271.json`) Q *What does the ABW grant package include?* → pass only. Same spliced-flight drop as grant_03. Direct `no_support` is fixed; content dropped.
+- **Root cause:** (1) Nova often glues the Program Benefits intro onto a **later** bullet, skipping items in between — not a contiguous source span, so flight/hotel claims died. (2) `short_answer` was given **quotes only**, not the question plus verified claim text, so it restated the first surviving fragment. (3) Completeness was not checked against in-scope verified claims (a pass-only sentence could stand in for a coverage question). Must not require hotel on a flight-only question, and must not accept a flight claim whose quote is only the pass bullet.
+- **Change (this code commit):** Locate a quote by its source **suffix** when the intro was spliced (never drop trailing content words). If the match is a list header/bullet, extend through **sibling bullets only** (not the next legal paragraph). Bind URL / title / doc id when `source` is not a P-id, preferring quote alignment so a wrong title cannot steal a Terms quote. Distinctive claim tokens must appear in the snapped span. Rewrite from **question + verified claim text and quote**, two bounded turns, no dump, no canned grant sentence. `summary_covers_question` requires in-scope verified facts; question overlap uses same-fact synonyms (`airfare`/`flight`) not retrieval `EXPAND` (`cover`→hotel). Unrelated venue-time questions still skip agenda date clashes. Empty claims still refuse; claims-exist no longer publishes a first-claim-only rewrite when more verified facts answer the question.
+- **Verification:** Mock — `test_live_grant03_spliced_flight_quote_still_verifies`, `test_live_grant03_pass_quote_expands_through_sibling_bullets`, `test_live_grant03_partial_quotes_keep_complete_llm_answer`, `test_live_ad4808_fixture_quotes_now_verify`, `test_rewrite_recovers_when_first_turn_keeps_only_first_claim`, `test_flight_only_intent_does_not_force_hotel_into_answer`, `test_flight_claim_with_pass_only_quote_is_not_verified`, `test_rewrite_does_not_accept_unsupported_invented_facts`, `test_bind_claim_source_recovers_url_and_doc_id`, `test_typed_grant_questions_are_supported_without_blank_or_dump`, existing conflict/venue tests. `pytest -q`: 99 passed. evals: 21 passed. Frontend tests: 19 passed. `tsc --noEmit` clean.
+- **Status:** Mock-resolved. Pending live on a deploy of **this** commit. Do not treat `ad4808f` as semantically complete.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -98,15 +109,23 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Verification:** Mock — `frontend/lib/generatorMode.test.ts`, `frontend/lib/presentAnswer.test.ts`. Live health on `7450b56`: `generator=llm:bedrock:amazon.nova-lite-v1:0`.
 - **Status:** Mock-resolved; selector default live-observed as LLM on that deploy.
 
-## Live snapshot (`7450b56`) — do not backfill older dates
+## Live snapshot (`ad4808f`) — format vs completeness
 
-Parent live suite after deploying `7450b56` (grant n=20, venue n=5, accessibility n=4). Older QA logs with Nov 29/Dec 4 deadline pairing are **pre-`ecfa`** and are not evidence against this commit.
+Parent live suite after deploying `ad4808f26dfee3e22b765cdf164cd88d0ee22bef` (grant n=20, venue n=5, accessibility n=4). Raw report: `tests/fixtures/live_ad4808/REPORT_2709.md`. Samples: `grant_03_752d.json`, `grant_08_9e40.json`, `grant_17_f271.json`. Older QA logs with Nov 29/Dec 4 deadline pairing are **pre-`ecfa`**.
+
+| Suite | Format | Semantic notes |
+| --- | --- | --- |
+| Grant coverage | **20/20** format, **0** refused, **0** empty, **0** dumps | Incomplete recovered answers: grant_03 pass-only; grant_08 pass+flight (hotel lost); grant_17 pass-only (`package include`). Several other rows are full pass/flight/hotel LLM sentences. **Pending** completeness on the next deploy. |
+| Venue travel time | **5/5**, clash Dec4/Nov30 **0/5** | LLM: additional travel time between properties. Format corrected vs `7450b56` 1/5 refusal. |
+| Accessibility deadline | **4/4** | Nov. 13 and November 14th; no Dec 4; no Nov 29. Conflict lead unchanged. |
+
+## Live snapshot (`7450b56`) — historical
 
 | Suite | Result | Notes |
 | --- | --- | --- |
-| Grant coverage | 16/20 pass, 3 empty summary, 1 refusal | No dumps reported. Model wording varies (full pass/flight/hotel sentences; one shorter “travel and lodging”). |
-| Venue travel time | 4/5 pass, 1 refusal | Clash Dec4/Nov30 **not reproduced**. Passing text was LLM: additional travel time between properties (not a canned formatter). |
-| Accessibility deadline | 4/4 | Nov. 13 and November 14th; no Dec 4; no Nov 29. |
+| Grant coverage | 16/20 pass, 3 empty summary, 1 refusal | No dumps. |
+| Venue travel time | 4/5 pass, 1 refusal | Clash Dec4/Nov30 not reproduced. |
+| Accessibility deadline | 4/4 | Nov. 13 and November 14th. |
 
 **Not claimed:** production-valid under Nova variation. Re-run after any later commit.
 
@@ -114,9 +133,13 @@ Parent live suite after deploying `7450b56` (grant n=20, venue n=5, accessibilit
 
 | Concern | Tests / evals |
 | --- | --- |
-| Quote / punctuation / snap | `tests/unit/test_verify.py` (incl. live `[P1]` + curly mismatch; label-only strip) |
-| Nested repaired source / title-as-source | `tests/unit/test_source_recovery.py`, `test_repaired_nested_source_claims_are_verified`, `test_title_source_does_not_discard_the_whole_llm_attempt` |
-| Empty LLM answer / dump → bounded short_answer | `test_empty_llm_answer_recovers_short_summary_from_verified_quotes`, `test_llm_passage_dump_is_not_used_as_primary_answer` |
+| Quote / punctuation / snap / spliced list | `tests/unit/test_verify.py` (live `[P1]` + curly; grant_03 spliced flight; list-bullet expand; pass-only quote cannot verify a flight claim) |
+| Nested repaired source / title / URL / doc id | `tests/unit/test_source_recovery.py`, `test_bind_claim_source_recovers_url_and_doc_id`, `test_title_source_does_not_discard_the_whole_llm_attempt` |
+| Empty LLM answer / dump → rewrite from claims | `test_empty_llm_answer_recovers_short_summary_from_verified_quotes`, `test_llm_passage_dump_is_not_used_as_primary_answer`, `test_rewrite_recovers_when_first_turn_keeps_only_first_claim` |
+| Live ad4808 partial coverage | `test_live_grant03_partial_quotes_keep_complete_llm_answer`, `test_live_ad4808_fixture_quotes_now_verify` |
+| Question-scoped completeness (no forced hotel) | `test_flight_only_intent_does_not_force_hotel_into_answer`, `test_summary_completeness_keeps_all_in_scope_claims` |
+| Unsupported invented facts | `test_rewrite_does_not_accept_unsupported_invented_facts`, `test_flight_claim_with_pass_only_quote_is_not_verified` |
+| Typed grant questions (count) | `test_typed_grant_questions_are_supported_without_blank_or_dump` |
 | Venue title `bad_source` every retry | `test_venue_bad_source_every_retry_still_answers` |
 | Grant paraphrase support vs pizza | `tests/unit/test_support.py`, `test_natural_grant_wording_is_not_no_support`, `test_pizza_question_is_not_answered_from_grant_terms` |
 | No excerpt dump / no canned grant line | `tests/integration/test_pipeline.py` (timeout, empty claims, dump answer, extractive summary), `frontend/lib/presentAnswer.test.ts` |

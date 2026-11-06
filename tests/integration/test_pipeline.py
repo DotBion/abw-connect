@@ -417,7 +417,7 @@ class _DumpAnswerNova:
     name = "fake-nova-dump"
 
     def complete(self, system, user, **k):
-        if "Verified source quotes" in user:
+        if "Verified claims" in user:
             return json.dumps(
                 {
                     "answer": "Program Benefits include a conference pass, a roundtrip flight, and hotel accommodations."
@@ -559,7 +559,7 @@ class _VenueBadSourceEveryRetry:
 
     def complete(self, system, user, **k):
         self.calls += 1
-        if "Verified source quotes" in user:
+        if "Verified claims" in user:
             return json.dumps({"answer": "Allow 30 to 45 minutes between venues."})
         m45 = re.search(r"30 to 45 minutes between venues", user, re.I)
         extra = re.search(r"additional time for travel between properties", user, re.I)
@@ -650,7 +650,7 @@ class _EmptyAnswerWithClaimsNova:
     name = "fake-nova-empty-answer"
 
     def complete(self, system, user, **k):
-        if "Verified source quotes" in user:
+        if "Verified claims" in user:
             return json.dumps(
                 {"answer": "The program includes a conference pass, roundtrip flight, and hotel accommodations."}
             )
@@ -703,6 +703,251 @@ def test_natural_grant_wording_is_not_no_support(retriever, store):
         assert a.get("refused") is False, (q, a.get("kind"), a.get("refusal"))
         blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
         assert re.search(r"pass|flight|hotel|benefit", blob, re.I), q
+
+
+LIVE_GRANT03_PASS_QUOTE = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- A full conference pass to the Event you applied for"
+)
+LIVE_GRANT03_SPLICED_FLIGHT = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- Roundtrip flight between an airport near (within 50 miles of) the address you list "
+    'in your application and the city of the Event ("Event Location");'
+)
+
+
+class _LiveGrant03PartialNova:
+    """Live ad4808 grant_03: spliced flight quote; original LLM answer had all three benefits."""
+
+    name = "fake-nova-live-grant03"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in user:
+            return json.dumps(
+                {
+                    "answer": "The ABW Grant covers a full conference pass, roundtrip flight, and hotel accommodations."
+                }
+            )
+        return json.dumps(
+            {
+                "answer": "The ABW Grant covers a full conference pass, roundtrip flight, and hotel accommodations.",
+                "claims": [
+                    {
+                        "text": "The ABW Grant covers a full conference pass.",
+                        "source": "Know before you go",
+                        "quote": LIVE_GRANT03_PASS_QUOTE,
+                    },
+                    {
+                        "text": "The ABW Grant covers roundtrip flight.",
+                        "source": "https://aws.amazon.com/events/reinvent/experiences/all-builders-welcome/all-builders-welcome-terms/",
+                        "quote": LIVE_GRANT03_SPLICED_FLIGHT,
+                    },
+                ],
+            }
+        )
+
+
+def test_live_grant03_partial_quotes_keep_complete_llm_answer(retriever, store):
+    a = ask(
+        "What does the ABW Grant cover?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_LiveGrant03PartialNova()),
+    )
+    assert a["refused"] is False, (a.get("dropped"), a.get("generator_error"))
+    summary = a.get("summary") or ""
+    assert re.search(r"conference pass", summary, re.I)
+    assert re.search(r"flight|roundtrip", summary, re.I)
+    assert re.search(r"hotel", summary, re.I)
+    assert "Limitation of Liability" not in summary
+    canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."
+    assert summary.strip() != canned
+
+
+class _FirstClaimOnlyRewriteNova:
+    """Empty main answer; first rewrite uses only the first verified claim."""
+
+    name = "fake-nova-first-claim-only"
+
+    def __init__(self):
+        self.rewrites = 0
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in user:
+            self.rewrites += 1
+            if self.rewrites == 1:
+                return json.dumps({"answer": "The grant covers a full conference pass."})
+            assert "conference pass" in user.lower() or "claim:" in user.lower()
+            return json.dumps(
+                {
+                    "answer": "The grant covers a full conference pass, a roundtrip flight, and hotel accommodations."
+                }
+            )
+        m_pass = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}full conference pass", user, re.I)
+        m_flight = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}Roundtrip flight", user, re.I)
+        m_hotel = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}Hotel accommodations", user, re.I)
+        assert m_pass and m_flight and m_hotel, user[:1200]
+        return json.dumps(
+            {
+                "answer": "",
+                "claims": [
+                    {
+                        "text": "The grant covers a full conference pass.",
+                        "source": m_pass.group(1),
+                        "quote": "A full conference pass to the Event you applied for;",
+                    },
+                    {
+                        "text": "The grant covers a roundtrip flight.",
+                        "source": m_flight.group(1),
+                        "quote": "Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event",
+                    },
+                    {
+                        "text": "The grant covers hotel accommodations.",
+                        "source": m_hotel.group(1),
+                        "quote": "Hotel accommodations in Event Location during the Event.",
+                    },
+                ],
+            }
+        )
+
+
+def test_rewrite_recovers_when_first_turn_keeps_only_first_claim(retriever, store):
+    client = _FirstClaimOnlyRewriteNova()
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=client),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    summary = a.get("summary") or ""
+    assert re.search(r"conference pass", summary, re.I)
+    assert re.search(r"flight|roundtrip", summary, re.I)
+    assert re.search(r"hotel", summary, re.I)
+    assert client.rewrites >= 2
+    assert "Limitation of Liability" not in summary
+
+
+class _FlightOnlyNova:
+    name = "fake-nova-flight-only"
+
+    def complete(self, system, user, **k):
+        m_flight = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}Roundtrip flight", user, re.I)
+        m_hotel = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}Hotel accommodations", user, re.I)
+        assert m_flight, user[:800]
+        claims = [
+            {
+                "text": "The grant covers a roundtrip flight.",
+                "source": m_flight.group(1),
+                "quote": "Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event",
+            }
+        ]
+        if m_hotel:
+            claims.append(
+                {
+                    "text": "The grant covers hotel accommodations.",
+                    "source": m_hotel.group(1),
+                    "quote": "Hotel accommodations in Event Location during the Event.",
+                }
+            )
+        return json.dumps(
+            {
+                "answer": "Yes, the grant covers a roundtrip flight to the event location.",
+                "claims": claims,
+            }
+        )
+
+
+def test_flight_only_intent_does_not_force_hotel_into_answer(retriever, store):
+    a = ask(
+        "Does the All Builders Welcome Grant pay for airfare?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_FlightOnlyNova()),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    summary = a.get("summary") or ""
+    assert re.search(r"flight|roundtrip|airfare", summary, re.I)
+    assert "Limitation of Liability" not in summary
+    assert "disagree" not in summary.lower()
+
+
+class _UnsupportedFactRewriteNova:
+    name = "fake-nova-99-miles"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in user:
+            return json.dumps({"answer": "The grant covers a roundtrip flight within 99 miles of your address."})
+        m = re.search(r"\[(P\d+\.U\d+)\][^\[]{0,40}Roundtrip flight", user, re.I)
+        assert m, user[:800]
+        return json.dumps(
+            {
+                "answer": "",
+                "claims": [
+                    {
+                        "text": "The grant covers a roundtrip flight within 50 miles of your address.",
+                        "source": m.group(1),
+                        "quote": "Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event",
+                    }
+                ],
+            }
+        )
+
+
+def test_rewrite_does_not_accept_unsupported_invented_facts(retriever, store):
+    a = ask(
+        "Does the All Builders Welcome Grant pay for airfare?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_UnsupportedFactRewriteNova()),
+    )
+    summary = a.get("summary") or ""
+    assert "99" not in summary
+    assert "Limitation of Liability" not in summary
+    dropped = " ".join((d.get("reason") or "") + " " + (d.get("text") or "") for d in a.get("dropped") or [])
+    assert "99" in dropped
+
+
+def test_typed_grant_questions_are_supported_without_blank_or_dump(retriever, store):
+    questions = (
+        "What does the ABW Grant cover?",
+        "What benefits does the ABW grant include?",
+        "What does the ABW grant package include?",
+        "What's included in the ABW grant?",
+        "Does the All Builders Welcome Grant pay for airfare and lodging?",
+        "Will ABW cover my flight and hotel?",
+        "Please tell me: What does the All Builders Welcome Grant cover?",
+        "What does the All Builders Welcome Grant cover?",
+    )
+    for q in questions:
+        a = ask(q, PROFILE_GRANTEE_2026, mode="extractive", retriever=retriever, store=store)
+        assert a.get("refused") is False, (q, a.get("refusal"), a.get("kind"))
+        assert a.get("refusal_reason") != "no_support", q
+        blob = " ".join(c.get("text") or "" for c in a.get("claims") or [])
+        assert blob, q
+        summary = a.get("summary") or ""
+        assert "Limitation of Liability" not in summary
+        assert "Section 1.7" not in summary
+
+
+def test_live_ad4808_fixture_quotes_now_verify():
+    import json
+    from pathlib import Path
+
+    from app.services.verify import verify
+
+    root = Path(__file__).resolve().parents[2]
+    terms = (root / "kb/official/2026/abw-terms.md").read_text()
+    fixture = json.loads((root / "tests/fixtures/live_ad4808/grant_03_752d.json").read_text())
+    dropped = fixture["response"]["dropped"]
+    flight = next(d for d in dropped if "roundtrip flight" in (d.get("text") or "").lower())
+    ok, why, span = verify(flight["text"], flight["quote"], terms)
+    assert ok, why
+    assert "Roundtrip flight" in terms[span[0] : span[1]]
 
 
 def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):

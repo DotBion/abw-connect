@@ -11,7 +11,7 @@ import time
 
 from ..config import GENERATOR_MODE, LLM_TIMEOUT_S, use_aws
 from .llm import LLMClient, LLMError, get_llm
-from .textnorm import tokenize
+from .textnorm import squash, tokenize
 from .present import llm_answer_is_dump
 from .verify import align_quote
 from .index import EXPAND, STOP as INDEX_STOP
@@ -55,10 +55,12 @@ SHAPE_NUDGE = (
     "Include a verbatim quote substring from that unit. At most 8 claims, only facts that answer the question."
 )
 
-ANSWER_ONLY_SYSTEM = """You write a short user-visible answer from verified quotes only. Output JSON only:
+ANSWER_ONLY_SYSTEM = """You write a short user-visible answer from verified claims. Output JSON only:
 {"answer": "..."}
 The answer is one or two short sentences (under 400 characters) that directly answer the question.
-Use only facts in the quotes. Do not copy the quotes as a document dump. Do not invent numbers, dates, or benefits that are not in the quotes.
+Use only facts in the verified claims (their text and their quotes). Do not invent numbers, dates, or benefits that are not in those claims.
+Do not copy quotes or claim text as a document dump. Do not list every source clause.
+Include each verified fact that answers this question; do not keep only the first claim.
 """
 
 SOURCE_ID_RE = re.compile(r"P\s*(\d+)(?:\s*[.]\s*U\s*(\d+))?", re.I)
@@ -135,6 +137,25 @@ def normalize_generated_claim(cl) -> dict:
     return out
 
 
+def assign_source_from_meta(raw, chunks: list) -> str | None:
+    """Bind a URL, document title, or doc id to a retrieved passage."""
+    key = squash(str(raw or "").strip())
+    if not key or len(key) < 8 or not chunks:
+        return None
+    for pi, chunk in enumerate(chunks):
+        title = squash(chunk.get("title") or "")
+        if title and key == title:
+            return f"P{pi + 1}.U0"
+        url = squash(chunk.get("source_url") or "")
+        if url and len(key) >= 20 and (key.rstrip("/") == url.rstrip("/") or url in key or key in url):
+            return f"P{pi + 1}.U0"
+        for field in (chunk.get("doc_id"), chunk.get("id")):
+            fv = squash(str(field or ""))
+            if fv and key == fv:
+                return f"P{pi + 1}.U0"
+    return None
+
+
 def assign_source_from_quote(quote: str, chunks: list) -> str | None:
     """If the model named a title instead of P{n}.U{m}, bind the quote to a passage."""
     if not quote or not chunks:
@@ -159,7 +180,10 @@ def bind_claim_source(cl, chunks: list | None = None) -> dict:
     if sid:
         out["source"] = sid
         return out
-    assigned = assign_source_from_quote(out.get("quote") or "", chunks or [])
+    chunks = chunks or []
+    assigned = assign_source_from_quote(out.get("quote") or "", chunks) or assign_source_from_meta(
+        out.get("source"), chunks
+    )
     if assigned:
         out["source"] = assigned
     return out
@@ -355,13 +379,41 @@ class BedrockGenerator(Generator):
             return last_out
         raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
 
-    def short_answer(self, question: str, quotes: list[str], timeout_s: float | None = None) -> str | None:
-        """One extra LLM turn: write a short answer from already-verified quotes only."""
-        quotes = [q for q in quotes if (q or "").strip()]
-        if not question or not quotes:
+    def short_answer(
+        self,
+        question: str,
+        claims,
+        timeout_s: float | None = None,
+        omitted: list[str] | None = None,
+    ) -> str | None:
+        """One extra LLM turn: write a short answer from verified claims (text + quote)."""
+        rows = []
+        for c in claims or []:
+            if isinstance(c, str):
+                text, quote = "", c
+            else:
+                text = (c.get("text") or "").strip()
+                quote = (c.get("quote") or "").strip()
+            if text or quote:
+                rows.append((text, quote))
+        if not question or not rows:
             return None
-        body = "\n".join(f"- {q.strip()}" for q in quotes[:8])
-        user = f"Question: {question}\n\nVerified source quotes:\n{body}\n"
+        lines = []
+        for i, (text, quote) in enumerate(rows[:8], 1):
+            lines.append(f"{i}. claim: {text or '(see quote)'}\n   quote: {quote}")
+        user = (
+            f"Question: {question}\n\n"
+            "Verified claims (already source-checked; do not add facts that are not here):\n"
+            + "\n".join(lines)
+            + "\n"
+        )
+        if omitted:
+            bits = "; ".join(o for o in omitted if o)
+            if bits:
+                user += (
+                    "\nYour previous answer dropped verified facts the question asked for: "
+                    f"{bits}\nInclude those facts. Still no new facts, no dump.\n"
+                )
         left = timeout_s if timeout_s is not None else min(8.0, max(self.budget_s, 3.0))
         raw = self.client.complete(ANSWER_ONLY_SYSTEM, user, timeout_s=max(left, 0.5), max_tokens=400)
         txt = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw or "", flags=re.S)

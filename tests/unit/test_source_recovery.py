@@ -6,6 +6,7 @@ import json
 
 from app.services.generator import (
     BedrockGenerator,
+    assign_source_from_meta,
     assign_source_from_quote,
     bind_claim_source,
     normalize_generated_claim,
@@ -169,6 +170,36 @@ def test_title_source_does_not_discard_the_whole_llm_attempt():
     assert gen.summary
     assert "30" in gen.summary
     assert all(a.get("ok") for a in gen.attempts)
+
+
+def test_bind_claim_source_recovers_url_and_doc_id():
+    chunk = _chunk(BENEFITS)
+    chunk["title"] = "All Builders Welcome Grant Terms and Conditions"
+    chunk["source_url"] = (
+        "https://aws.amazon.com/events/reinvent/experiences/all-builders-welcome/"
+        "all-builders-welcome-terms/"
+    )
+    chunk["doc_id"] = "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md"
+    url_cl = bind_claim_source(
+        {"text": "The grant covers a conference pass.", "source": chunk["source_url"], "quote": ""},
+        [chunk],
+    )
+    assert url_cl["source"] == "P1.U0"
+    title_cl = bind_claim_source(
+        {
+            "text": "The grant covers a conference pass.",
+            "source": chunk["title"],
+            "quote": "",
+        },
+        [chunk],
+    )
+    assert title_cl["source"] == "P1.U0"
+    doc_cl = bind_claim_source(
+        {"text": "The grant covers a conference pass.", "source": chunk["doc_id"], "quote": ""},
+        [chunk],
+    )
+    assert doc_cl["source"] == "P1.U0"
+    assert assign_source_from_meta(chunk["source_url"], [chunk]) == "P1.U0"
 
 
 def test_bind_claim_source_recovers_passage_id_from_document_title():

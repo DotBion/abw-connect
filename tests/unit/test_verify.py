@@ -1,6 +1,11 @@
 from pathlib import Path
 
-from app.services.verify import locate, verify, verify_summary
+from app.services.verify import (
+    locate,
+    summary_covers_question,
+    verify,
+    verify_summary,
+)
 
 ROOT = Path(__file__).resolve().parents[2]
 TERMS_PAGE = (ROOT / "kb/official/2026/abw-terms.md").read_text()
@@ -43,7 +48,7 @@ def test_claim_number_not_in_quote_is_dropped():
 def test_missing_quote_fails():
     ok, why, _ = verify("Anything", "this quote is not on the page", PAGE)
     assert not ok
-    assert "substring" in why
+    assert "substring" in why or "supported" in why
 
 
 def test_summary_cannot_invent_counts():
@@ -121,7 +126,7 @@ def test_altered_program_benefits_wording_still_fails():
         TERMS_PAGE,
     )
     assert not ok
-    assert "substring" in why
+    assert "substring" in why or "supported" in why
 
 
 def test_quote_style_match_does_not_save_changed_number():
@@ -142,7 +147,7 @@ def test_its_contraction_does_not_match_its_without_apostrophe():
         "You may not transfer its benefits.",
     )
     assert not ok
-    assert "substring" in why
+    assert "substring" in why or "supported" in why
 
 
 def test_trailing_passage_label_is_stripped_without_dropping_content_words():
@@ -156,6 +161,88 @@ def test_trailing_passage_label_is_stripped_without_dropping_content_words():
     )
     assert ok, why
     assert span is not None
+
+
+LIVE_GRANT03_PASS_QUOTE = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- A full conference pass to the Event you applied for"
+)
+LIVE_GRANT03_SPLICED_FLIGHT = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- Roundtrip flight between an airport near (within 50 miles of) the address you list "
+    'in your application and the city of the Event ("Event Location");'
+)
+
+
+def test_live_grant03_spliced_flight_quote_still_verifies():
+    """ad4808 grant_03: intro glued onto the flight bullet, skipping the pass bullet."""
+    ok, why, span = verify(
+        "The ABW Grant covers roundtrip flight.",
+        LIVE_GRANT03_SPLICED_FLIGHT,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    snapped = TERMS_PAGE[span[0] : span[1]]
+    assert "Roundtrip flight" in snapped
+    assert "Program Perks" not in snapped
+
+
+def test_live_grant03_pass_quote_expands_through_sibling_bullets():
+    ok, why, span = verify(
+        "The ABW Grant covers a full conference pass.",
+        LIVE_GRANT03_PASS_QUOTE,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    snapped = TERMS_PAGE[span[0] : span[1]]
+    assert "conference pass" in snapped
+    assert "Roundtrip flight" in snapped
+    assert "Hotel accommodations" in snapped
+    assert "Limitation of Liability" not in snapped
+
+
+def test_flight_claim_with_pass_only_quote_is_not_verified():
+    ok, why, _ = verify(
+        "The ABW Grant covers roundtrip flight.",
+        "A full conference pass to the Event you applied for",
+        TERMS_PAGE,
+    )
+    assert not ok
+    assert "supported" in why or "substring" in why
+
+
+def test_summary_completeness_keeps_all_in_scope_claims():
+    claims = [
+        {"text": "The grant covers a full conference pass.", "quote": "A full conference pass to the Event you applied for;"},
+        {"text": "The grant covers a roundtrip flight.", "quote": "Roundtrip flight between an airport near the event."},
+        {"text": "The grant covers hotel accommodations.", "quote": "Hotel accommodations in Event Location during the Event."},
+    ]
+    ok, why = summary_covers_question(
+        "What does the ABW Grant cover?",
+        "The grant covers a full conference pass.",
+        claims,
+    )
+    assert not ok
+    assert "omits" in why
+    ok, why = summary_covers_question(
+        "What does the ABW Grant cover?",
+        "The grant covers a full conference pass, a roundtrip flight, and hotel accommodations.",
+        claims,
+    )
+    assert ok, why
+
+
+def test_flight_only_question_does_not_require_hotel_in_summary():
+    claims = [
+        {"text": "The grant covers a roundtrip flight.", "quote": "Roundtrip flight between an airport near the event."},
+        {"text": "The grant covers hotel accommodations.", "quote": "Hotel accommodations in Event Location during the Event."},
+    ]
+    ok, why = summary_covers_question(
+        "Does the All Builders Welcome Grant pay for airfare?",
+        "Yes, the grant covers a roundtrip flight to the event location.",
+        claims,
+    )
+    assert ok, why
 
 
 def test_live_quote_mismatch_p_only_prefix_and_curly_quotes():
@@ -202,7 +289,7 @@ def test_paraphrase_is_not_treated_as_evidence():
         TERMS_PAGE,
     )
     assert not ok
-    assert "substring" in why
+    assert "substring" in why or "supported" in why
 
 
 def test_long_quote_missing_and_before_hotel_still_matches():
@@ -237,7 +324,7 @@ def test_flex_match_does_not_save_changed_benefit_wording():
     )
     ok, why, _ = verify("The grant covers Program Perks.", quote, TERMS_PAGE)
     assert not ok
-    assert "substring" in why
+    assert "substring" in why or "supported" in why
 
 
 def test_summary_drops_hotel_when_hotel_claim_did_not_survive():

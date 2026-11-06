@@ -26,7 +26,7 @@ _DOMAIN_STOP = {
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
 from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
-from .verify import align_quote, verify, verify_summary
+from .verify import align_quote, omitted_claim_texts, summary_covers_question, verify, verify_summary
 
 OUTCOME_LABEL = {
     "compatible": "Compatible",
@@ -236,6 +236,54 @@ def _collect_verified(raw, active, retriever):
     return claims, dropped
 
 
+def _accept_rewrite(cand: str | None, question: str, claims: list, dropped: list) -> tuple[str | None, list[str]]:
+    """Return (accepted summary, omitted-fact notes). Invention fails drop the candidate."""
+    if not cand:
+        return None, []
+    if llm_answer_is_dump(cand):
+        dropped.append(dict(text=cand[:400], source="answer", quote="", reason="answer copied retrieved passages"))
+        return None, []
+    ok, why = verify_summary(
+        cand,
+        [cl["quote"] for cl in claims],
+        [cl["text"] for cl in claims],
+    )
+    if not ok:
+        dropped.append(dict(text=cand, source="answer", quote="", reason=why))
+        return None, []
+    okc, whyc = summary_covers_question(question, cand, claims)
+    if not okc:
+        dropped.append(dict(text=cand, source="answer", quote="", reason=whyc))
+        return None, omitted_claim_texts(question, cand, claims)
+    return cand, []
+
+
+def _rewrite_from_verified_claims(gen, question: str, claims: list, dropped: list, gen_error) -> str | None:
+    """Bounded LLM rewrite from the question plus verified claim text and quotes."""
+    writer = getattr(gen, "short_answer", None)
+    if not callable(writer) or gen_error is not None:
+        return None
+    last_ok = None
+    omitted = None
+    for _ in (1, 2):
+        try:
+            cand = writer(question, claims, omitted=omitted)
+        except Exception as e:
+            dropped.append(
+                dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
+            )
+            return last_ok
+        accepted, omitted = _accept_rewrite(cand, question, claims, dropped)
+        if accepted:
+            return accepted
+        if omitted:
+            # Completeness miss, not invention: keep as last resort so claims_exist is not blank.
+            last_ok = cand
+            continue
+        break
+    return last_ok
+
+
 def _log_unanswered(store: Store, question: str, reason: str, event_year: int, conversation_id=None):
     try:
         store.add_unanswered(
@@ -415,43 +463,29 @@ def ask(
             [p for p in res["pairs"] if p.get("outcome") == "unresolved_contradiction"],
             {c["id"]: c for c in chunks},
         )
-    elif summary:
-        if llm_answer_is_dump(summary):
-            dropped.append(dict(text=summary[:400], source="answer", quote="", reason="answer copied retrieved passages"))
-            summary = None
-        else:
-            ok, why = verify_summary(
-                summary,
-                [cl["quote"] for cl in claims],
-                [cl["text"] for cl in claims],
-            )
-            if not ok:
-                dropped.append(dict(text=summary, source="answer", quote="", reason=why))
-                summary = None
-
-    if res["outcome"] != "unresolved_contradiction" and not summary and claims:
-        writer = getattr(gen, "short_answer", None)
-        if callable(writer) and gen_error is None:
-            try:
-                cand = writer(question, [c.get("quote") or "" for c in claims])
-            except Exception as e:
-                cand = None
+    elif res["outcome"] != "unresolved_contradiction":
+        if summary:
+            if llm_answer_is_dump(summary):
                 dropped.append(
-                    dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
+                    dict(text=summary[:400], source="answer", quote="", reason="answer copied retrieved passages")
                 )
-            if cand:
-                if llm_answer_is_dump(cand):
-                    dropped.append(dict(text=cand[:400], source="answer", quote="", reason="answer copied retrieved passages"))
+                summary = None
+            else:
+                ok, why = verify_summary(
+                    summary,
+                    [cl["quote"] for cl in claims],
+                    [cl["text"] for cl in claims],
+                )
+                if not ok:
+                    dropped.append(dict(text=summary, source="answer", quote="", reason=why))
+                    summary = None
                 else:
-                    ok, why = verify_summary(
-                        cand,
-                        [cl["quote"] for cl in claims],
-                        [cl["text"] for cl in claims],
-                    )
-                    if ok:
-                        summary = cand
-                    else:
-                        dropped.append(dict(text=cand, source="answer", quote="", reason=why))
+                    okc, whyc = summary_covers_question(question, summary, claims)
+                    if not okc:
+                        dropped.append(dict(text=summary, source="answer", quote="", reason=whyc))
+                        summary = None
+        if not summary and claims:
+            summary = _rewrite_from_verified_claims(gen, question, claims, dropped, gen_error)
 
     notes = []
     by_id = {c["id"]: c for c in chunks}
