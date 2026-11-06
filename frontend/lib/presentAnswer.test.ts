@@ -3,6 +3,7 @@ import { describe, it } from "node:test";
 import type { ChatResponse } from "../services/api.ts";
 import {
   composePrimaryAnswer,
+  coverageFromClaims,
   detailNotes,
   formatHealthStatus,
   hasTraceDetails,
@@ -50,39 +51,47 @@ describe("composePrimaryAnswer", () => {
     assert.equal(text.includes("Participants receive"), false);
   });
 
-  it("composes from verified claim texts when there is no summary", () => {
+  it("composes a concise coverage answer from verified benefit quotes when there is no summary", () => {
+    const termsDump =
+      'These AWS All Builders Welcome Grant Program Terms & Conditions (these "Terms") contain the terms ' +
+      'and conditions that govern your participation. Participants of the Program will receive the following ' +
+      'benefits ("Program Benefits"): A full conference pass to the Event you applied for; ' +
+      'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application ' +
+      'and the city of the Event ("Event Location"); Hotel accommodations in Event Location during the Event.';
+    const cit = {
+      doc_id: "t",
+      title: "Terms",
+      section: "1.4",
+      source_url: "https://example",
+      event_year: 2026,
+      source_type: "official" as const,
+    };
     const text = composePrimaryAnswer(
       answer({
         claims: [
+          { text: termsDump, quote: termsDump, citation: cit },
           {
             text: "A full conference pass to the Event you applied for;",
             quote: "A full conference pass to the Event you applied for;",
-            citation: {
-              doc_id: "t",
-              title: "Terms",
-              section: "1.4",
-              source_url: "https://example",
-              event_year: 2026,
-              source_type: "official",
-            },
+            citation: cit,
           },
           {
             text: "Hotel accommodations in Event Location during the Event.",
             quote: "Hotel accommodations in Event Location during the Event.",
-            citation: {
-              doc_id: "t",
-              title: "Terms",
-              section: "1.4",
-              source_url: "https://example",
-              event_year: 2026,
-              source_type: "official",
-            },
+            citation: cit,
           },
         ],
       }),
     );
-    assert.match(text, /conference pass/);
-    assert.match(text, /Hotel accommodations/);
+    assert.match(text, /conference pass/i);
+    assert.match(text, /Hotel accommodations/i);
+    assert.ok(text.length < termsDump.length);
+    assert.equal(/These AWS All Builders Welcome Grant Program Terms/.test(text), false);
+    const extracted = coverageFromClaims([
+      { text: termsDump, quote: termsDump, citation: cit },
+    ]);
+    assert.match(extracted || "", /Program Benefits/);
+    assert.match(extracted || "", /conference pass/);
   });
 
   it("does not invent claims: empty verified data yields an empty narrative", () => {

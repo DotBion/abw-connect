@@ -1,0 +1,137 @@
+"""Repaired-schema / unknown-source recovery from live F1 and cover_06 samples."""
+from pathlib import Path
+
+from app.services.ask import _collect_verified
+from app.services.generator import normalize_generated_claim, parse_llm_json, source_passage_id
+
+ROOT = Path(__file__).resolve().parents[2]
+TERMS_PAGE = (ROOT / "kb/official/2026/abw-terms.md").read_text()
+
+# Live q1-run10 (pre-ecfa QA): json_repair nested the claim into `source` as a
+# Python-repr dict; quote was empty; verifier dropped every claim as unknown source.
+F1_PASS = {
+    "text": "The grant covers a full conference pass to the event you applied for.",
+    "source": str(
+        {
+            "text": 'Participants of the Program will receive the following benefits ("Program Benefits"): - A full conference pass to the Event you applied for;',
+            "source": "P4.U0",
+            "quote": 'Participants of the Program will receive the following benefits ("Program Benefits"): - A full conference pass to the Event you applied for;',
+        }
+    ),
+    "quote": "",
+}
+F1_FLIGHT = {
+    "text": "The grant covers roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the event.",
+    "source": str(
+        {
+            "text": 'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location");',
+            "source": "P4.U0",
+            "quote": 'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location");',
+        }
+    ),
+    "quote": "",
+}
+F1_HOTEL = {
+    "text": "The grant covers hotel accommodations in the event location during the event.",
+    "source": str(
+        {
+            "text": "Hotel accommodations in Event Location during the Event.",
+            "source": "P4.U0",
+            "quote": "Hotel accommodations in Event Location during the Event.",
+        }
+    ),
+    "quote": "",
+}
+
+BENEFITS = (
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- A full conference pass to the Event you applied for; "
+    '- Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location"); and '
+    "- Hotel accommodations in Event Location during the Event."
+)
+
+
+def _chunk(text, doc_id="official/2026/abw-terms"):
+    return dict(
+        id=f"{doc_id}#0",
+        doc_id=doc_id,
+        title="Terms",
+        section="1.4 Program Benefits",
+        text=text,
+        source_url="https://example",
+        event_year=2026,
+        source_type="official",
+    )
+
+
+class _Doc:
+    def document_text(self, doc_id):
+        return TERMS_PAGE
+
+
+def test_normalize_recovers_passage_id_and_quote_from_stringified_dict():
+    cl = normalize_generated_claim(F1_PASS)
+    assert cl["source"] == "P4.U0"
+    assert "conference pass" in cl["quote"]
+    assert cl["text"].startswith("The grant covers")
+
+
+def test_source_passage_id_from_nested_dict_and_repr():
+    assert source_passage_id("P4.U0") == "P4.U0"
+    assert source_passage_id({"source": "P2.U3", "quote": ""}) == "P2.U3"
+    assert source_passage_id(F1_HOTEL["source"]) == "P4.U0"
+    assert source_passage_id("not a passage") is None
+
+
+def test_parse_llm_json_normalizes_nested_source_object():
+    raw = (
+        '{"answer":"x","claims":[{"text":"The grant covers a conference pass.",'
+        '"source":{"text":"A full conference pass to the Event you applied for;",'
+        '"source":"P1.U2","quote":"A full conference pass to the Event you applied for;"},'
+        '"quote":""}]}'
+    )
+    data, how = parse_llm_json(raw)
+    assert how == "json"
+    assert data["claims"][0]["source"] == "P1.U2"
+    assert "conference pass" in data["claims"][0]["quote"]
+
+
+def test_parse_llm_json_repair_path_recovers_python_repr_claims():
+    raw = (
+        "{'answer': 'The grant covers a conference pass.', 'claims': ["
+        "{'text': 'The grant covers a conference pass.', "
+        "'source': {'text': 'A full conference pass to the Event you applied for;', "
+        "'source': 'P4.U0', 'quote': 'A full conference pass to the Event you applied for;'}, "
+        "'quote': ''}]}"
+    )
+    data, how = parse_llm_json(raw)
+    assert how == "repaired"
+    assert data["claims"][0]["source"] == "P4.U0"
+    assert "conference pass" in data["claims"][0]["quote"]
+
+
+def test_collect_verified_recovers_f1_claims_when_p_index_is_out_of_range():
+    """cover_06 / F1: P4.U0 with only the matching Terms chunk still verifies via quote."""
+    active = [_chunk(BENEFITS)]
+    claims, dropped = _collect_verified([F1_PASS, F1_FLIGHT, F1_HOTEL], active, _Doc())
+    reasons = [d.get("reason") for d in dropped]
+    assert not any(r == "unknown source passage" for r in reasons), dropped
+    blob = " ".join(c["quote"] for c in claims)
+    assert "conference pass" in blob
+    assert "Roundtrip flight" in blob
+    assert "Hotel accommodations" in blob
+    assert len(claims) == 3
+
+
+def test_collect_verified_recovers_unknown_source_by_aligning_quote():
+    raw = [
+        {
+            "text": "A full conference pass to the Event you applied for;",
+            "source": "not-a-passage-id",
+            "quote": "A full conference pass to the Event you applied for;",
+        }
+    ]
+    claims, dropped = _collect_verified(raw, [_chunk(BENEFITS)], _Doc())
+    assert claims, dropped
+    assert not any(d.get("reason") == "unknown source passage" for d in dropped)
+    assert "conference pass" in claims[0]["quote"]

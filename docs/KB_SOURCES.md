@@ -1,6 +1,6 @@
 # Knowledge base sources
 
-Retrieved **2026-11-04**. Pages were fetched from the public web and converted to Markdown under `kb/`. Each file has a Bedrock Knowledge Bases sidecar (`*.metadata.json`) with `source_url`, `section`, `event_year`, `retrieval_date`, and `source_type` (`official` or `alumni_experience`).
+Retrieved **2026-11-04**. Pages were fetched from the public web and converted to Markdown under `kb/`. Each file has a Bedrock Knowledge Bases sidecar (`*.metadata.json`, ≤ 1KB) with `source_url`, `event_year`, and `source_type` (`official` or `alumni_experience`). Optional `section` / `retrieval_date` are omitted when needed to stay under the sidecar size limit; see `scripts/slim_kb_metadata.py`.
 
 | File | URL | Year | Type | Notes |
 | --- | --- | --- | --- | --- |

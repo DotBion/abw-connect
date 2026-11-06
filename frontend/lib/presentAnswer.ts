@@ -137,7 +137,37 @@ export function composePrimaryAnswer(answer: ChatResponse): string {
   }
   const summary = (answer.summary || "").trim();
   if (summary) return summary;
+  const extracted = coverageFromClaims(answer.claims);
+  if (extracted) return extracted;
   return uniqueClaimTexts(answer.claims).join("\n\n");
+}
+
+const BENEFIT_RES = [
+  /A full conference pass to the Event you applied for/i,
+  /Roundtrip flight between an airport near \(within 50 miles of\) the address you list in your application and the city of the Event(?:\s*\(["']Event Location["']\))?/i,
+  /Hotel accommodations in Event Location during the Event/i,
+];
+const BENEFIT_INTRO =
+  /Participants of the Program will receive the following benefits\s*\(["']Program Benefits["']\)\s*:/i;
+
+/** Copy Program Benefits bullets from verified quotes/text. Never invent coverage. */
+export function coverageFromClaims(claims: Claim[] | undefined): string | null {
+  const blob = (claims || []).map((c) => `${c.quote || ""} ${c.text || ""}`).join(" ");
+  const bits: string[] = [];
+  const seen = new Set<string>();
+  for (const re of BENEFIT_RES) {
+    const m = blob.match(re);
+    if (!m) continue;
+    const bit = m[0].replace(/\s+/g, " ").replace(/[;,.\s]+$/, "");
+    const key = bit.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    bits.push(bit);
+  }
+  if (bits.length < 2) return null;
+  const intro = blob.match(BENEFIT_INTRO);
+  const head = intro ? intro[0].replace(/\s+/g, " ").trim() : "Program Benefits:";
+  return `${head} ${bits.join("; ")}.`;
 }
 
 export function safetyNotes(notes: Note[] | undefined): Note[] {

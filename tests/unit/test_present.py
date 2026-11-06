@@ -1,4 +1,4 @@
-from app.services.present import conflict_lead_summary, conflicting_date_phrases
+from app.services.present import conflict_lead_summary, conflicting_date_phrases, coverage_lead
 
 
 C13 = dict(
@@ -95,3 +95,65 @@ def test_conflict_lead_does_not_prefer_higher_scoring_unrelated_date():
     lead = conflict_lead_summary([DEC4, C13], PAIRS, BY_ID)
     assert "14" in lead
     assert "December" not in lead
+
+
+def test_conflict_lead_ignores_nov_29_start_date():
+    """Nov. 29 is 'accepted starting', not the accessibility request deadline."""
+    a11y = dict(
+        A11Y_SRC,
+        text=(
+            A11Y_SRC["text"]
+            + " Requests will be accepted starting on Sunday, Nov. 29. "
+            + "The concierge phone number will be available at a later date."
+        ),
+    )
+    nov29 = dict(
+        text="Requests will be accepted starting on Sunday, Nov. 29.",
+        quote="Requests will be accepted starting on Sunday, Nov. 29.",
+        alumni_experience=False,
+        citation={"doc_id": "official/2026/accessibility-services"},
+    )
+    pairs = [
+        dict(
+            outcome="unresolved_contradiction",
+            a="page-a11y",
+            b="faq-a11y",
+            clash=[
+                (("date", 11, 13, 2026), ("date", 11, 14, None)),
+                (("date", 11, 13, 2026), ("date", 11, 29, None)),
+            ],
+        )
+    ]
+    lead = conflict_lead_summary(
+        [C13, nov29, DEC4],
+        pairs,
+        {**BY_ID, "page-a11y": a11y},
+    )
+    assert "13" in lead and "14" in lead
+    assert "29" not in lead
+    assert "December" not in lead
+
+
+TERMS_DUMP = (
+    'These AWS All Builders Welcome Grant Program Terms & Conditions (these "Terms") contain the terms. '
+    'Participants of the Program will receive the following benefits ("Program Benefits"): '
+    "- A full conference pass to the Event you applied for; "
+    '- Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location"); and '
+    "- Hotel accommodations in Event Location during the Event."
+)
+
+
+def test_coverage_lead_extracts_verified_benefit_bullets():
+    claims = [
+        dict(
+            text=TERMS_DUMP,
+            quote=TERMS_DUMP,
+        )
+    ]
+    lead = coverage_lead("Please tell me: What does the All Builders Welcome Grant cover?", claims)
+    assert lead
+    assert "conference pass" in lead.lower()
+    assert "flight" in lead.lower()
+    assert "hotel" in lead.lower()
+    assert "These AWS All Builders Welcome" not in lead
+    assert coverage_lead("When is the deadline?", claims) is None

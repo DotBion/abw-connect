@@ -1,15 +1,22 @@
 # AWS deployment notes
 
-Local mock mode is the default. This document is the path to Amplify + Lambda + API Gateway + DynamoDB + Bedrock once the MVP is stable.
+Local mock mode is the default. This document records the **safe, reproducible** Amplify + Lambda + API Gateway + DynamoDB + Bedrock path used for the deployed MVP. It does not contain credentials, account ids, knowledge-base ids, or Amplify app ids.
 
-## Frontend — Amplify Hosting
+Do not set access keys in Lambda environment variables. Use the function execution role.
+
+## Frontend — Amplify Hosting (static export)
+
+The frontend is a static Next.js export. Amplify should **not** use the Next.js SSR compute hosting option for this app.
 
 - App root: `frontend/`
 - Build: `npm ci && npm run build`
-- Output: Next.js (Amplify Hosting supports the Next.js SSR/static build)
-- Environment: `NEXT_PUBLIC_API_URL=https://<api-gateway-custom-domain>`
+- Artifact directory: `out/` (from `output: "export"` in `frontend/next.config.mjs`)
+- Images: unoptimized (required for static export)
+- Environment: `NEXT_PUBLIC_API_URL=https://YOUR_API_GATEWAY_DOMAIN`
 - Connect the GitHub repo; branch deploys and HTTPS are managed by Amplify.
-- Optional: Route 53 custom domain (for example `abwconnect.com`).
+- Optional: Route 53 custom domain.
+
+Local development still uses `npm run dev` (see [LOCAL_SETUP.md](./LOCAL_SETUP.md)). Do not commit `frontend/out/` or `.next/`.
 
 ## Backend — Lambda + API Gateway
 
@@ -17,23 +24,36 @@ The FastAPI app is Lambda-ready via Mangum:
 
 - Handler: `app.lambda_handler.handler` (or `app.main.handler`)
 - Runtime: Python 3.12
-- Package `backend/` (install `requirements.txt` into the bundle or a Lambda layer)
+- Package `backend/` (install `requirements.txt` into the bundle or a Lambda layer). Local zip, gitignored:
+
+      bash scripts/package_lambda.sh
+
+  That writes `lambda-dist/abw-connect-backend.zip`. Do not commit the zip.
 - API Gateway HTTP API (recommended) with a catch-all `$default` or `/api/{proxy+}` route, payload format 2.0
 - Memory 1024 MB, timeout ≥ 29 s (Bedrock Retrieve + Converse must fit in one request)
-- Environment:
 
-  | Name | Example |
-  | --- | --- |
-  | `ABW_USE_AWS` | `true` |
-  | `AWS_REGION` | `us-east-1` |
-  | `BEDROCK_KB_ID` | `XXXXXXXXXX` |
-  | `BEDROCK_MODEL_ID` | `amazon.nova-lite-v1:0` |
-  | `DDB_TABLE_PREFIX` | `abw-connect` |
-  | `CORS_ORIGINS` | `https://<amplify-domain>` |
-  | `GENERATOR_MODE` | `auto` |
-  | `LLM_TIMEOUT_S` | `15` |
+### Lambda environment
 
-Do not put access keys in Lambda env vars; use the function execution role.
+Set these on the function. **Do not** add a custom `AWS_REGION` environment variable; the runtime/role default region is used.
+
+Use placeholders for ids and origins. Values below match the deployed MVP knobs (Bedrock Retrieve scores are 0–1). Do **not** copy these into local mock `.env` — local lexical scores stay at the code defaults (`ABW_MIN_SCORE=1.5`, `ABW_OFF_TOPIC_SCORE=4.0`).
+
+| Name | Deployed value | Notes |
+| --- | --- | --- |
+| `ABW_USE_AWS` | `true` | Opt-in for Bedrock + DynamoDB. Never commit as a repo default. |
+| `ABW_MIN_SCORE` | `0.25` | Bedrock 0–1 support floor. |
+| `ABW_OFF_TOPIC_SCORE` | `0.15` | Below this, maybe-off-topic questions refuse. |
+| `BEDROCK_KB_ID` | `YOUR_KB_ID` | Knowledge base id from the Bedrock console. |
+| `BEDROCK_MODEL_ID` | `amazon.nova-lite-v1:0` | Converse model. |
+| `ABW_EVENT_YEAR` | `2026` | Default event year. |
+| `DDB_TABLE_PREFIX` | `abw-connect` | Table names `abw-connect-*`. |
+| `GENERATOR_MODE` | `auto` | Backend stays auto; the UI defaults to LLM and POSTs `mode: llm`. |
+| `LLM_TIMEOUT_S` | `15` | Then extractive fallback. |
+| `CORS_ORIGINS` | `https://YOUR_AMPLIFY_DOMAIN` | Comma-separated if more than one origin. |
+
+Optional (only if you override defaults): `REWRITE_TIMEOUT_S`, `ABW_RETRIEVE_K`, `S3_KB_BUCKET`, `S3_KB_PREFIX`, `BEDROCK_DATA_SOURCE_ID`.
+
+Skip secrets: no `AWS_ACCESS_KEY_ID`, `AWS_SECRET_ACCESS_KEY`, Cognito client secrets, or account ids in env or git.
 
 ## DynamoDB tables
 
@@ -51,10 +71,17 @@ Optional GSI on `abw-connect-unanswered`: `status` + `created_at` for the adviso
 ## S3 + Bedrock Knowledge Base
 
 1. Bucket for `kb/` objects (block public access).
-2. Bedrock Knowledge Base with an S3 data source on `s3://$S3_KB_BUCKET/$S3_KB_PREFIX`.
-3. Metadata filters: sidecar files `*.md.metadata.json` with `event_year` (NUMBER) and `source_type` (STRING).
-4. Ingest: `python scripts/upload_kb.py` (uploads then `StartIngestionJob`).
-5. Runtime uses **Retrieve**, not RetrieveAndGenerate. Application code still runs support check, resolver, generation, and verification.
+2. Bedrock Knowledge Base with an S3 data source on `s3://YOUR_KB_BUCKET/kb/`.
+3. Metadata filters: sidecar files `*.md.metadata.json` with `event_year` (NUMBER) and `source_type` (STRING). Sidecars must be **≤ 1024 bytes**.
+4. Slim before upload (rewrites compact JSON; drops optional keys if still over the limit):
+
+       python scripts/slim_kb_metadata.py
+       python scripts/slim_kb_metadata.py --check
+
+5. Ingest: `python scripts/upload_kb.py` (uploads then `StartIngestionJob`). The upload script refuses oversize sidecars.
+6. Runtime uses **Retrieve**, not RetrieveAndGenerate. Application code still runs support check, resolver, generation, and verification.
+
+Do not commit staging copies of the bucket, ingestion zips, or generated `out/` builds.
 
 ## IAM (Lambda execution role)
 
@@ -74,10 +101,12 @@ Not wired in the MVP. When added: Amplify Auth, API Gateway JWT authorizer, and 
 
 ## Checklist
 
-- [ ] Amplify app pointed at `frontend/`
-- [ ] Lambda + HTTP API deployed; CORS matches the Amplify origin
+- [ ] Amplify app pointed at `frontend/`, artifact `out/`, `NEXT_PUBLIC_API_URL` set
+- [ ] Lambda packaged from `scripts/package_lambda.sh` (or equivalent) and HTTP API deployed
+- [ ] Lambda env matches the table above; no custom `AWS_REGION`; no access keys
+- [ ] CORS matches the Amplify origin
 - [ ] Four DynamoDB tables created
-- [ ] S3 bucket + Bedrock KB ingested from `kb/`
+- [ ] Sidecars slimmed (`python scripts/slim_kb_metadata.py --check`) and S3 + Bedrock KB ingested
 - [ ] Lambda role can Retrieve, Converse, and read/write DynamoDB
 - [ ] `ABW_USE_AWS=true` only on the deployed function, never in git
-- [ ] Smoke `/api/health`, then the Nov 13 vs 14 accessibility question
+- [ ] Smoke `/api/health`, then grant coverage and the Nov 13 vs November 14th accessibility question

@@ -48,7 +48,7 @@ describe("generator default", () => {
 
   it("Chat selector defaults to llm and posts mode llm", () => {
     const src = readFileSync(new URL("../components/Chat.tsx", import.meta.url), "utf8");
-    assert.match(src, /useState<GeneratorMode>\(DEFAULT_GENERATOR_MODE\)/);
+    assert.match(src, /useState<GeneratorMode>\(["']llm["']\)/);
     assert.match(src, /mode: chatRequestMode\(mode\)/);
     assert.doesNotMatch(src, /useState(?:<GeneratorMode>)?\(["']extractive["']\)/);
   });

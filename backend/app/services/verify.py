@@ -84,6 +84,11 @@ def _strip_source_prefix(toks: list[tuple[str, int, int]]) -> list[tuple[str, in
     return toks[i:]
 
 
+# Connectives the model sometimes drops from a long multi-bullet quote. Never skip
+# numbers or content words — only these short grammatical tokens.
+_OPTIONAL_TOKS = {"and", "or", "the", "a", "an"}
+
+
 def _find_seq(needle: list[str], page_toks: list[tuple[str, int, int]]) -> tuple[int, int] | None:
     if not needle:
         return None
@@ -92,6 +97,36 @@ def _find_seq(needle: list[str], page_toks: list[tuple[str, int, int]]) -> tuple
     for i in range(0, len(hay) - n + 1):
         if hay[i : i + n] == needle:
             return (page_toks[i][1], page_toks[i + n - 1][2])
+    return None
+
+
+def _find_flex(needle: list[str], page_toks: list[tuple[str, int, int]]) -> tuple[int, int] | None:
+    """Match content tokens allowing optional connectives in the source or quote.
+
+    Used when a long quote is otherwise verbatim but omitted 'and' before a bullet.
+    Every non-optional quote token must still appear, in order, so altered wording
+    and changed numbers still fail.
+    """
+    need = [t for t in needle if t not in _OPTIONAL_TOKS]
+    if len(need) < 4:
+        return None
+    hay = [t[0] for t in page_toks]
+    n = len(need)
+    for i, tok in enumerate(hay):
+        if tok != need[0]:
+            continue
+        j = i
+        k = 0
+        while j < len(hay) and k < n:
+            if hay[j] == need[k]:
+                k += 1
+                j += 1
+            elif hay[j] in _OPTIONAL_TOKS:
+                j += 1
+            else:
+                break
+        if k == n:
+            return (page_toks[i][1], page_toks[j - 1][2])
     return None
 
 
@@ -116,6 +151,13 @@ def locate(quote: str, page_text: str) -> tuple[int, int] | None:
     max_drop = min(6, max(0, len(q) - 4))
     for drop in range(1, max_drop + 1):
         span = _find_seq(q[drop:], page_toks)
+        if span:
+            return span
+    span = _find_flex(q, page_toks)
+    if span:
+        return span
+    for drop in range(1, max_drop + 1):
+        span = _find_flex(q[drop:], page_toks)
         if span:
             return span
     # Whitespace/case path for odd spacing that still shares punctuation-bearing words.
@@ -161,19 +203,32 @@ def verify(claim_text: str, quote: str, page_text: str):
     return True, "ok", span
 
 
-def verify_summary(summary: str, quotes: list[str]):
+# Coverage nouns a summary must not mention unless a verified claim still has them.
+_SUMMARY_MARKERS = (
+    ("hotel", ("hotel",)),
+    ("flight", ("flight", "roundtrip")),
+    ("conference pass", ("conference pass",)),
+)
+
+
+def verify_summary(summary: str, quotes: list[str], claim_texts: list[str] | None = None):
     """The direct-answer summary may only use facts from verified claims."""
     if not summary:
         return False, "empty summary"
-    if not quotes:
+    if not quotes and not claim_texts:
         return False, "no verified claims to support the summary"
-    q_nums = set().union(*(_numbers(q) for q in quotes))
+    q_nums = set().union(*(_numbers(q) for q in quotes)) if quotes else set()
     missing = _numbers(summary) - q_nums
     if missing:
         return False, f"summary states count(s) {sorted(missing)} not in any verified claim"
-    q_per = set().union(*(_periods(q) for q in quotes))
+    q_per = set().union(*(_periods(q) for q in quotes)) if quotes else set()
     for p in _periods(summary):
         allowed = PERIODS.get(p, [p])
         if not any(a in q_per for a in allowed):
             return False, f"summary uses period '{p}' not in any verified claim ({sorted(q_per) or 'none'})"
+    blob = " ".join([*(quotes or []), *(claim_texts or [])]).lower()
+    s = summary.lower()
+    for label, needles in _SUMMARY_MARKERS:
+        if any(n in s for n in needles) and not any(n in blob for n in needles):
+            return False, f"summary mentions {label} not present in any verified claim"
     return True, "ok"

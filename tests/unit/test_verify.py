@@ -174,6 +174,74 @@ def test_paraphrase_is_not_treated_as_evidence():
     assert "substring" in why
 
 
+def test_long_quote_missing_and_before_hotel_still_matches():
+    """F2: 350-char multi-bullet quote omitted the connective 'and' before hotel."""
+    quote = (
+        "Participants of the Program will receive the following benefits ('Program Benefits'): "
+        "- A full conference pass to the Event you applied for; "
+        "- Roundtrip flight between an airport near (within 50 miles of) the address you list "
+        "in your application and the city of the Event ('Event Location'); "
+        "- Hotel accommodations in Event Location during the Event."
+    )
+    assert "; and" in TERMS_PAGE
+    assert "; - Hotel" in quote or "; - Hotel" in quote.replace("\n", " ")
+    ok, why, span = verify(
+        "The grant covers hotel accommodations in Event Location during the Event.",
+        quote,
+        TERMS_PAGE,
+    )
+    assert ok, why
+    snapped = TERMS_PAGE[span[0] : span[1]]
+    assert "and" in snapped
+    assert "Hotel accommodations" in snapped
+
+
+def test_flex_match_does_not_save_changed_benefit_wording():
+    quote = (
+        "Participants of the Program will receive the following benefits ('Program Perks'): "
+        "- A full conference pass to the Event you applied for; "
+        "- Roundtrip flight between an airport near (within 50 miles of) the address you list "
+        "in your application and the city of the Event ('Event Location'); "
+        "- Hotel accommodations in Event Location during the Event."
+    )
+    ok, why, _ = verify("The grant covers Program Perks.", quote, TERMS_PAGE)
+    assert not ok
+    assert "substring" in why
+
+
+def test_summary_drops_hotel_when_hotel_claim_did_not_survive():
+    ok, why = verify_summary(
+        "The All Builders Welcome Grant covers a full conference pass, roundtrip flight, and hotel accommodations.",
+        [
+            "A full conference pass to the Event you applied for;",
+            'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location");',
+        ],
+        [
+            "The grant covers a full conference pass.",
+            "The grant covers a roundtrip flight.",
+        ],
+    )
+    assert not ok
+    assert "hotel" in why.lower()
+
+
+def test_summary_keeps_hotel_when_verified_quote_has_hotel():
+    ok, why = verify_summary(
+        "The grant covers a conference pass, roundtrip flight, and hotel accommodations.",
+        [
+            "A full conference pass to the Event you applied for;",
+            'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location");',
+            "Hotel accommodations in Event Location during the Event.",
+        ],
+        [
+            "The grant covers a conference pass.",
+            "The grant covers a roundtrip flight.",
+            "The grant covers hotel accommodations.",
+        ],
+    )
+    assert ok, why
+
+
 def test_evidence_page_unions_retrieved_chunks_when_local_doc_missing():
     from app.services.ask import evidence_page
 

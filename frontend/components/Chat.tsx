@@ -3,7 +3,6 @@
 import { FormEvent, useEffect, useRef, useState } from "react";
 import { health, sendChat, type ChatResponse } from "@/services/api";
 import {
-  DEFAULT_GENERATOR_MODE,
   chatRequestMode,
   loadGeneratorMode,
   saveGeneratorMode,
@@ -28,7 +27,7 @@ export default function Chat() {
   const [input, setInput] = useState("");
   const [cid, setCid] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [mode, setMode] = useState<GeneratorMode>(DEFAULT_GENERATOR_MODE);
+  const [mode, setMode] = useState<GeneratorMode>("llm");
   const [year, setYear] = useState(2026);
   const [status, setStatus] = useState("Checking backend…");
   const [errorBanner, setErrorBanner] = useState<string | null>(null);

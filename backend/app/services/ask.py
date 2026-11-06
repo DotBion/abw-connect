@@ -9,7 +9,7 @@ from typing import Any
 
 from ..config import MIN_SCORE, OFF_TOPIC_SCORE, DEFAULT_EVENT_YEAR
 from . import smalltalk
-from .generator import ExtractiveGenerator, get_generator, unit_texts
+from .generator import ExtractiveGenerator, get_generator, normalize_generated_claim, source_passage_id, unit_texts
 from .resolver import facts, resolve
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
@@ -25,7 +25,7 @@ _DOMAIN_STOP = {
     "abw", "grant", "aws", "reinvent", "event", "policy", "official", "question", "please",
     "re", "invent", "all", "builders", "welcome", "conference", "page", "document",
 }
-from .present import conflict_lead_summary, phrase_for_date_fact
+from .present import conflict_lead_summary, coverage_lead, phrase_for_date_fact
 from .verify import align_quote, verify, verify_summary
 
 OUTCOME_LABEL = {
@@ -170,15 +170,45 @@ def evidence_page(chunk: dict, active: list[dict] | None, retriever) -> str:
     return "\n\n".join(parts)
 
 
+def _passage_index(source: str | None, n: int) -> int | None:
+    sid = source_passage_id(source)
+    if not sid:
+        return None
+    try:
+        pi = int(sid.split(".")[0].lstrip("Pp")) - 1
+    except (TypeError, ValueError):
+        return None
+    if 0 <= pi < n:
+        return pi
+    return None
+
+
+def _resolve_chunk(cl: dict, active: list[dict]):
+    """Map a claim to a retrieved passage, recovering nested/malformed source ids."""
+    if not active:
+        return None, None
+    pi = _passage_index(cl.get("source"), len(active))
+    if pi is not None:
+        return pi, active[pi]
+    quote = cl.get("quote") or cl.get("text") or ""
+    if not quote:
+        return None, None
+    for i, chunk in enumerate(active):
+        page = chunk.get("text") or ""
+        snapped, _span = align_quote(quote, page)
+        if snapped:
+            return i, chunk
+    return None, None
+
+
 def _collect_verified(raw, active, retriever):
     pages: dict[str, str] = {}
     claims, dropped = [], []
-    for cl in raw:
-        try:
-            pi = int(cl["source"].split(".")[0].lstrip("P")) - 1
-            c = active[pi]
-        except Exception:
-            dropped.append(dict(cl, reason="unknown source passage"))
+    for original in raw:
+        cl = normalize_generated_claim(original) if isinstance(original, dict) else {}
+        _pi, c = _resolve_chunk(cl, active)
+        if c is None:
+            dropped.append(dict(original if isinstance(original, dict) else cl, reason="unknown source passage"))
             continue
         key = c["doc_id"]
         if key not in pages:
@@ -193,7 +223,7 @@ def _collect_verified(raw, active, retriever):
             citation = _cite(c, span)
             claims.append(
                 dict(
-                    text=cl["text"],
+                    text=cl.get("text") or "",
                     quote=quote,
                     citation=citation,
                     citations=[citation],
@@ -335,8 +365,10 @@ def ask(
         gen = ExtractiveGenerator()
         raw = gen.claims(question, profile, active)
 
+    raw = [normalize_generated_claim(cl) for cl in raw if isinstance(cl, dict)]
+
     if res["outcome"] == "unresolved_contradiction":
-        cited = {cl["source"].split(".")[0] for cl in raw if cl.get("source")}
+        cited = { (source_passage_id(cl.get("source")) or "").split(".")[0] for cl in raw if cl.get("source") }
         conflict_ids = {
             x
             for p in res["pairs"]
@@ -396,10 +428,16 @@ def ask(
             {c["id"]: c for c in chunks},
         )
     elif summary:
-        ok, why = verify_summary(summary, [cl["quote"] for cl in claims])
+        ok, why = verify_summary(
+            summary,
+            [cl["quote"] for cl in claims],
+            [cl["text"] for cl in claims],
+        )
         if not ok:
             dropped.append(dict(text=summary, source="answer", quote="", reason=why))
             summary = None
+    if res["outcome"] != "unresolved_contradiction" and not summary and claims:
+        summary = coverage_lead(question, claims)
 
     notes = []
     by_id = {c["id"]: c for c in chunks}

@@ -38,3 +38,7 @@ yarn-error.log*
 evals/results*.json
 evals/.cache/
 .cache/
+
+# Local AWS packaging — never commit bundles or staging zips
+lambda-dist/
+*.zip

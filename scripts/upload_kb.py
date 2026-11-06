@@ -18,6 +18,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 KB_DIR = Path(os.environ.get("ABW_KB_DIR", ROOT / "kb"))
+SIDECAR_MAX_BYTES = 1024
 
 
 def iter_files():
@@ -42,6 +43,12 @@ def main():
     files = list(iter_files())
     if not files:
         print(f"no files under {KB_DIR}", file=sys.stderr)
+        sys.exit(1)
+    over = [p for p in files if p.name.endswith(".metadata.json") and p.stat().st_size > SIDECAR_MAX_BYTES]
+    if over:
+        for p in over:
+            print(f"sidecar {p} is {p.stat().st_size} bytes; limit is {SIDECAR_MAX_BYTES}", file=sys.stderr)
+        print("run: python scripts/slim_kb_metadata.py", file=sys.stderr)
         sys.exit(1)
     print(f"{len(files)} files under {KB_DIR}")
     if args.dry_run or not args.bucket:

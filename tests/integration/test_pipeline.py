@@ -306,6 +306,90 @@ class _NoLocalDoc:
         return ""
 
 
+class _RepairedNestedSourceNova:
+    """Live F1 / cover_06: json_repair nested the claim into source; quote empty."""
+
+    name = "fake-nova-repaired"
+
+    def complete(self, system, user, **k):
+        m = re.search(
+            r"\[(P\d+\.U\d+)\] (Participants of the Program will receive the following benefits "
+            r'\("Program Benefits"\):)',
+            user,
+        )
+        assert m, "expected Program Benefits unit in retrieved passages"
+        sid = m.group(1)
+
+        def wrap(text, quote):
+            return {
+                "text": text,
+                "source": str({"text": quote, "source": sid, "quote": quote}),
+                "quote": "",
+            }
+
+        return json.dumps(
+            {
+                "answer": (
+                    "The All Builders Welcome Grant covers a full conference pass, "
+                    "roundtrip flight, and hotel accommodations."
+                ),
+                "claims": [
+                    wrap(
+                        "The grant covers a full conference pass to the event you applied for.",
+                        'Participants of the Program will receive the following benefits ("Program Benefits"): - A full conference pass to the Event you applied for;',
+                    ),
+                    wrap(
+                        "The grant covers roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the event.",
+                        'Roundtrip flight between an airport near (within 50 miles of) the address you list in your application and the city of the Event ("Event Location");',
+                    ),
+                    wrap(
+                        "The grant covers hotel accommodations in the event location during the event.",
+                        "Hotel accommodations in Event Location during the Event.",
+                    ),
+                ],
+            }
+        )
+
+
+def test_repaired_nested_source_claims_are_verified(retriever, store):
+    a = ask(
+        BENEFITS_Q,
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_RepairedNestedSourceNova()),
+    )
+    assert a["refused"] is False, a.get("dropped")
+    assert a["claims"]
+    assert not any((d.get("reason") or "") == "unknown source passage" for d in a.get("dropped") or [])
+    blob = " ".join(c["text"] + " " + c["quote"] for c in a["claims"])
+    assert re.search(r"conference pass", blob, re.I)
+    assert re.search(r"flight", blob, re.I)
+    assert re.search(r"hotel", blob, re.I)
+    summary = a.get("summary") or ""
+    assert re.search(r"conference pass", summary, re.I)
+    assert "These AWS All Builders Welcome Grant Program Terms" not in summary
+
+
+def test_extractive_grant_cover_uses_concise_source_grounded_summary(retriever, store):
+    """cover_06: extractive fallback must not dump the Terms as the primary answer."""
+    a = ask(
+        "Please tell me: What does the All Builders Welcome Grant cover?",
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    assert a["refused"] is False
+    summary = a.get("summary") or ""
+    assert summary
+    assert re.search(r"conference pass", summary, re.I)
+    assert re.search(r"flight", summary, re.I)
+    assert re.search(r"hotel", summary, re.I)
+    assert len(summary) < 800
+    assert "These AWS All Builders Welcome Grant Program Terms" not in summary
+
+
 def test_grant_coverage_verifies_when_local_document_text_is_empty(retriever, store):
     a = ask(
         BENEFITS_Q,

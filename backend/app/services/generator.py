@@ -40,9 +40,73 @@ NUDGE = (
     'exactly {"answer": "...", "claims": [...]}, at most 8 claims.'
 )
 
+SOURCE_ID_RE = re.compile(r"P\d+\.U\d+", re.I)
+
 
 class LLMOutputError(ValueError):
     pass
+
+
+def _maybe_mapping(value):
+    """Parse a nested claim dict, including Python-repr strings from json_repair."""
+    if isinstance(value, dict):
+        return value
+    if not isinstance(value, str):
+        return None
+    s = value.strip()
+    if not s or s[0] not in "{[":
+        return None
+    try:
+        import ast
+
+        parsed = ast.literal_eval(s)
+        return parsed if isinstance(parsed, dict) else None
+    except (SyntaxError, ValueError, MemoryError):
+        pass
+    try:
+        parsed = json.loads(s)
+        return parsed if isinstance(parsed, dict) else None
+    except (json.JSONDecodeError, TypeError, ValueError):
+        return None
+
+
+def source_passage_id(raw) -> str | None:
+    """Return P{n}.U{m} from a source field, nested dict, or stringified repaired claim."""
+    if raw is None:
+        return None
+    if isinstance(raw, dict):
+        return source_passage_id(raw.get("source") or raw.get("id"))
+    nested = _maybe_mapping(raw)
+    if nested:
+        found = source_passage_id(nested.get("source") or nested.get("id"))
+        if found:
+            return found
+    m = SOURCE_ID_RE.search(str(raw))
+    return m.group(0) if m else None
+
+
+def normalize_generated_claim(cl) -> dict:
+    """Recover text/source/quote when repair nests the claim inside `source`."""
+    if not isinstance(cl, dict):
+        return dict(text="", source="", quote="")
+    src_raw = cl.get("source")
+    nested = src_raw if isinstance(src_raw, dict) else _maybe_mapping(src_raw)
+    text = cl.get("text") or ""
+    quote = cl.get("quote") or ""
+    extra: dict = {}
+    for k, v in cl.items():
+        if k not in {"text", "source", "quote"}:
+            extra[k] = v
+    if nested:
+        text = text or nested.get("text") or ""
+        quote = quote or nested.get("quote") or ""
+        src_raw = nested.get("source") or src_raw
+    sid = source_passage_id(src_raw)
+    if not quote and text:
+        quote = text
+    out = dict(text=str(text or ""), source=sid or (str(src_raw).strip() if src_raw is not None else ""), quote=str(quote or ""))
+    out.update(extra)
+    return out
 
 
 def parse_llm_json(raw: str, truncated: bool = False):
@@ -73,6 +137,7 @@ def parse_llm_json(raw: str, truncated: bool = False):
             data["claims"] = data["claims"][:-1]
     if not isinstance(data.get("claims"), list):
         raise LLMOutputError("reply has no claims list")
+    data["claims"] = [normalize_generated_claim(c) for c in data["claims"] if isinstance(c, dict)]
     return data, how
 
 
@@ -195,17 +260,18 @@ class BedrockGenerator(Generator):
             for c in data["claims"]:
                 if not isinstance(c, dict):
                     continue
-                quote = str(c.get("quote", ""))
-                src = str(c.get("source", ""))
+                cl = normalize_generated_claim(c)
+                quote = cl.get("quote") or ""
+                src = cl.get("source") or ""
                 try:
-                    pi = int(src.split(".")[0].lstrip("P")) - 1
+                    pi = int(src.split(".")[0].lstrip("Pp")) - 1
                     page = chunks[pi].get("text") or ""
                     snapped, _ = align_quote(quote, page)
                     if snapped:
                         quote = snapped
                 except Exception:
                     pass
-                out.append(dict(text=str(c.get("text", "")), source=src, quote=quote))
+                out.append(dict(text=cl.get("text") or "", source=src, quote=quote))
             return out
         raise LLMOutputError(f"no valid JSON after {len(self.attempts)} attempt(s): {last_err}")
 
