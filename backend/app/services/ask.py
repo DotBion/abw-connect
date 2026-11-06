@@ -18,7 +18,7 @@ from .generator import (
     source_passage_id,
     unit_texts,
 )
-from .resolver import facts, resolve
+from .resolver import facts, resolve, slot_of
 from .retrieval import Retriever, get_retriever
 from .store import Store, get_store
 from .textnorm import tokenize, topic_of
@@ -35,9 +35,12 @@ _DOMAIN_STOP = {
 }
 from .present import conflict_lead_summary, llm_answer_is_dump, phrase_for_date_fact
 from .verify import (
-    _FACTISH,
+    _focus_tokens,
+    _looks_structured_list,
     align_quote,
     clip_quote_to_support,
+    expand_list_span,
+    expand_to_containing_line,
     locate,
     omitted_claim_texts,
     summary_covers_question,
@@ -228,8 +231,145 @@ def _timeout_error(gen_error: str | None) -> bool:
     return "timeout" in s
 
 
+def _hit_text(h) -> str:
+    if isinstance(h, dict):
+        return h.get("text") or ""
+    return getattr(h, "text", "") or ""
+
+
+def _hit_id(h) -> str:
+    if isinstance(h, dict):
+        return str(h.get("id") or "")
+    return str(getattr(h, "id", "") or "")
+
+
+def _expand_query(question: str) -> str:
+    extra: list[str] = []
+    seen = set(tokenize(question or ""))
+    for t in tokenize(question or ""):
+        for e in EXPAND.get(t, []):
+            if e not in seen and e not in _SALVAGE_BRAND:
+                seen.add(e)
+                extra.append(e)
+    if not extra:
+        return ""
+    return f"{question} {' '.join(extra[:12])}"
+
+
+def _top_up_hits(retriever, question: str, hits, event_year: int, include_alumni: bool):
+    """One extra retrieve when expanded question facts or a second deadline date are missing."""
+    if retriever is None:
+        return hits
+    blob = " ".join(_hit_text(h) for h in (hits or [])[:8])
+    found = set(tokenize(blob))
+    extra_toks = set()
+    for t in tokenize(question or ""):
+        extra_toks.update(EXPAND.get(t, []))
+    extra_toks -= _SALVAGE_BRAND | _STOP | INDEX_STOP
+    missing_expand = bool(extra_toks) and not (extra_toks & found)
+    date_gap = False
+    if slot_of(question or "") == "accessibility_request_deadline":
+        days = {
+            (f[1], f[2])
+            for h in hits or []
+            for f in facts(_hit_text(h))
+            if f and f[0] == "date"
+        }
+        date_gap = len(days) < 2
+    if not missing_expand and not date_gap:
+        return hits
+    q2 = _expand_query(question)
+    if date_gap:
+        q2 = (q2 or question) + " received by November"
+    if not q2 or q2.strip() == (question or "").strip():
+        return hits
+    try:
+        more = retriever.retrieve(
+            q2, event_year=event_year, include_alumni=include_alumni, k=8
+        )
+    except Exception:
+        return hits
+    seen = {_hit_id(h) for h in hits or []}
+    out = list(hits or [])
+    for h in more or []:
+        hid = _hit_id(h)
+        if hid and hid not in seen:
+            seen.add(hid)
+            out.append(h)
+    return out
+
+
+def _sibling_list_claims(question: str, claims: list, active: list, retriever) -> list[dict]:
+    """Bind other list items in an already-verified span (pass bullet → flight/hotel, B → A)."""
+    if not claims or not active:
+        return []
+    # Same-fact synonyms (airfare/flight), not retrieval EXPAND (pay→hotel).
+    focus = _focus_tokens(question or "")
+    if not focus:
+        for t in tokenize(question or ""):
+            if t in _STOP:
+                continue
+            focus.update(EXPAND.get(t, []))
+            if t not in _SALVAGE_BRAND:
+                focus.add(t)
+        focus -= _SALVAGE_BRAND
+    have = {(c.get("quote") or "").strip() for c in claims}
+    have.update((c.get("text") or "").strip() for c in claims)
+    extra: list[dict] = []
+    for cl in claims:
+        pi, chunk = None, None
+        doc = (cl.get("citation") or {}).get("doc_id")
+        if doc:
+            for i, c in enumerate(active):
+                if c.get("doc_id") == doc:
+                    pi, chunk = i, c
+                    break
+        if chunk is None:
+            pi, chunk = _resolve_chunk(
+                {"quote": cl.get("quote") or "", "text": cl.get("text") or "", "source": ""},
+                active,
+            )
+        if chunk is None:
+            continue
+        page = evidence_page(chunk, active, retriever)
+        loc = locate(cl.get("quote") or "", page)
+        snapped = ""
+        if loc:
+            s, e = expand_list_span(page, loc, bullets=True)
+            snapped = page[s:e]
+        if not snapped or not _looks_structured_list(snapped):
+            snapped, _span = align_quote(cl.get("quote") or "", page)
+        if not snapped or not _looks_structured_list(snapped):
+            continue
+        src = f"P{pi + 1}.U0" if pi is not None else None
+        for line in snapped.splitlines():
+            line = line.strip().rstrip(";")
+            if len(line) < 24 or len(line) > 400:
+                continue
+            if line in have or any(h and (h in line or line in h) for h in have):
+                continue
+            if re.search(r"#{2,}", line) or llm_answer_is_dump(line):
+                continue
+            if line.endswith(":") and len(line) < 120:
+                continue
+            utoks = set(tokenize(line))
+            if not (focus & utoks):
+                continue
+            extra.append(dict(text=line, source=src, quote=line, added_by="list_sibling"))
+            have.add(line)
+            if len(extra) >= 6:
+                return extra
+    return extra
+
+
 _SALVAGE_BRAND = {
     "grant", "abw", "aws", "all", "builders", "welcome", "program", "reinvent", "event",
+}
+# Salvage ranking only. "conference" stays FACTISH for entailment (conference pass)
+# but must not hide travel-buffer units that never say "conference".
+_SALVAGE_FACTS = {
+    "hotel", "lodging", "flight", "roundtrip", "airfare", "student", "students",
+    "suite", "pass", "deadline", "eligible", "university",
 }
 
 
@@ -264,12 +404,9 @@ def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
             n_focus = len(focus & utoks)
             if n_focus <= 0:
                 continue
-            n_fact = len((focus & _FACTISH) & utoks)
+            n_fact = len((focus & _SALVAGE_FACTS) & utoks)
             score = (n_focus * 8 + n_fact * 4 + n) / max(len(t) / 100.0, 1.0)
             scored.append((score, n_fact, pi, ui, t))
-    fact_rows = [row for row in scored if row[1] > 0]
-    if fact_rows:
-        scored = fact_rows
     scored.sort(key=lambda row: -row[0])
     out = []
     for _n, _nf, pi, ui, t in scored[:4]:
@@ -459,7 +596,8 @@ def ask(
         )
 
     hits_p = retriever.retrieve(question, event_year=event_year, include_alumni=include_alumni, k=16)
-    hits = [p.as_dict() for p in hits_p]
+    hits_p = _top_up_hits(retriever, question, hits_p, event_year, include_alumni)
+    hits = [p.as_dict() if hasattr(p, "as_dict") else dict(p) for p in hits_p]
     best = hits_p[0].score if hits_p else 0.0
     supported = bool(hits_p) and best >= MIN_SCORE and _lexical_support(question, hits_p)
 
@@ -542,15 +680,25 @@ def ask(
                     continue
                 date_targets = needed or [f for f in facts(t) if f and f[0] == "date"]
                 snippet = t
+                date_hit = ""
                 for fact in date_targets:
                     hit = phrase_for_date_fact(t, fact)
-                    if hit:
+                    if not hit:
+                        continue
+                    date_hit = hit
+                    loc = t.lower().find(hit.lower())
+                    if loc >= 0:
+                        span = expand_to_containing_line(t, (loc, loc + len(hit)))
+                        snippet = (t[span[0] : span[1]] or "").strip()
+                    else:
                         snippet = clip_quote_to_support(hit, t)
-                        break
+                    if hit.lower() not in snippet.lower():
+                        snippet = clip_quote_to_support(hit, t)
+                    break
                 else:
                     snippet = clip_quote_to_support(t[:200], t)
                 if len(snippet) > 600:
-                    snippet = snippet[:480]
+                    snippet = clip_quote_to_support(date_hit or snippet[:200], snippet)
                 raw.append(
                     dict(
                         text=snippet,
@@ -576,6 +724,17 @@ def ask(
                 )
             )
             claims = extra
+
+    siblings = _sibling_list_claims(question, claims, active, retriever)
+    if siblings:
+        more, more_dropped = _collect_verified(siblings, active, retriever, question=question)
+        dropped.extend(more_dropped)
+        seen_q = {(c.get("quote") or "").strip() for c in claims}
+        for c in more:
+            q = (c.get("quote") or "").strip()
+            if q and q not in seen_q:
+                claims.append(c)
+                seen_q.add(q)
 
     # A sentence whose LLM claims all died must not be kept and re-checked
     # against unrelated salvage quotes (live student false-yes / suite negative).

@@ -1054,6 +1054,16 @@ class _StudentWrongQuoteNova:
     name = "fake-nova-student"
 
     def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            if "21" in (user or "") and re.search(r"student", user or "", re.I):
+                return json.dumps(
+                    {
+                        "answer": "University students may be eligible if they are at least 21 and meet the other criteria."
+                    }
+                )
+            return json.dumps(
+                {"answer": "University students preparing for a career in technology are named in the eligibility criteria."}
+            )
         return json.dumps(
             {
                 "answer": "Students can apply for the All Builders Welcome Grant.",
@@ -1085,6 +1095,11 @@ def test_student_claim_not_entailed_by_application_period_is_dropped(retriever, 
             assert "Students can apply for the All Builders Welcome Grant." not in (c.get("text") or "")
     if "Students can apply for the All Builders Welcome Grant." in summary:
         assert re.search(r"student", blob, re.I)
+    assert a.get("refused") is False
+    joined = (summary + " " + blob).lower()
+    assert re.search(r"student", joined, re.I)
+    assert "21" in joined
+    assert "do not specify" not in joined
     assert "Limitation of Liability" not in summary
 
 
@@ -1138,6 +1153,150 @@ def test_who_is_eligible_surfaces_more_than_criterion_d(retriever, store):
     assert "Limitation of Liability" not in blob
     for c in a.get("claims") or []:
         assert len(c.get("quote") or "") < 600
+
+
+class _PassOnlyCoverageNova:
+    """Live 30d420e grant_16: repaired JSON kept only the pass bullet."""
+
+    name = "fake-nova-pass-only"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            return json.dumps(
+                {
+                    "answer": "The ABW Grant covers a full conference pass, roundtrip flight, and hotel accommodations."
+                }
+            )
+        return json.dumps(
+            {
+                "answer": "The ABW Grant covers a full conference pass, roundtrip flight, and hotel accommodations.",
+                "claims": [
+                    {
+                        "text": "The ABW Grant covers a full conference pass.",
+                        "source": "P1.U0",
+                        "quote": "A full conference pass to the Event you applied for",
+                    }
+                ],
+            }
+        )
+
+
+class _VenueEmptyNova:
+    name = "fake-nova-venue-empty"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            m = re.search(r"quote: (.+)", user or "")
+            ans = (m.group(1) if m else "Allow additional time for travel between properties.").strip()
+            return json.dumps({"answer": ans[:400]})
+        return json.dumps({"answer": "", "claims": []})
+
+
+class _RegistrationSessionNova:
+    """Live 30d420e grant_11: registration/session claims that are not Program Benefits."""
+
+    name = "fake-nova-registration"
+
+    def complete(self, system, user, **k):
+        if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            return json.dumps(
+                {
+                    "answer": "The grant covers a full conference pass, roundtrip flight, and hotel accommodations."
+                }
+            )
+        return json.dumps(
+            {
+                "answer": "The grant covers your re:Invent registration and access to sessions.",
+                "claims": [
+                    {
+                        "text": "The grant covers your re:Invent registration.",
+                        "source": "P1.U0",
+                        "quote": "Sessions are held across all venues",
+                    },
+                    {
+                        "text": "The grant covers access to sessions.",
+                        "source": "P1.U0",
+                        "quote": "Sessions are held across all venues",
+                    },
+                ],
+            }
+        )
+
+
+def test_pass_only_claim_recovers_sibling_flight_and_hotel(retriever, store):
+    a = ask(
+        "List what the ABW Grant covers.",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_PassOnlyCoverageNova()),
+    )
+    summary = (a.get("summary") or "").lower()
+    blob = " ".join((c.get("quote") or "") for c in a.get("claims") or []).lower()
+    joined = summary + " " + blob
+    assert a.get("refused") is False
+    assert "pass" in joined
+    assert "flight" in joined or "airfare" in joined
+    assert "hotel" in joined
+
+
+def test_venue_buffer_empty_llm_claims_bind_additional_time(retriever, store):
+    a = ask(
+        "When moving between conference venues, what buffer does the guidance recommend?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_VenueEmptyNova()),
+    )
+    joined = ((a.get("summary") or "") + " " + " ".join(
+        (c.get("text") or "") + " " + (c.get("quote") or "") for c in a.get("claims") or []
+    )).lower()
+    assert a.get("refused") is False, (a.get("dropped"), a.get("message"))
+    assert a.get("outcome_key") != "unresolved_contradiction"
+    assert "additional time" in joined or "travel between" in joined
+
+
+def test_registration_session_claims_fall_back_to_program_benefits(retriever, store):
+    a = ask(
+        "What does the grant cover for re:Invent?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_RegistrationSessionNova()),
+    )
+    joined = ((a.get("summary") or "") + " " + " ".join(
+        (c.get("quote") or "") for c in a.get("claims") or []
+    )).lower()
+    assert a.get("refused") is False, (a.get("dropped"), a.get("message"))
+    assert "pass" in joined
+    assert "flight" in joined or "hotel" in joined
+
+
+def test_summarize_coverage_is_not_no_support(retriever, store):
+    a = ask(
+        "Can you summarize ABW grant coverage?",
+        PROFILE_GRANTEE_2026,
+        mode="extractive",
+        retriever=retriever,
+        store=store,
+    )
+    assert a.get("refusal_reason") != "no_support"
+    assert a.get("refused") is False
+
+
+def test_accessibility_accommodation_submitted_keeps_both_dates(retriever, store):
+    a = ask(
+        "When do accessibility accommodation requests need to be submitted?",
+        PROFILE_GRANTEE_2026,
+        retriever=retriever,
+        store=store,
+        generator=BedrockGenerator(client=_Dec4NoiseNova()),
+    )
+    lead = a.get("summary") or ""
+    blob = " ".join((c.get("quote") or "") for c in a.get("claims") or [])
+    assert "13" in lead and "14" in lead
+    assert re.search(r"November 14|14th", blob, re.I)
+    assert lead.strip()
 
 
 def test_pizza_question_is_not_answered_from_grant_terms(retriever, store):

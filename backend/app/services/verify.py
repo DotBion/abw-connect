@@ -131,7 +131,7 @@ _CLAIM_LIGHT = INDEX_STOP | {
     "terms", "applicant", "selected",
     "reinvent", "invent", "vegas", "nevada", "las", "re",
     "attendees", "attendee", "coverage", "summarize", "provide", "provides",
-    "expenses", "expense", "listed", "tell",
+    "expenses", "expense", "listed", "list", "lists", "tell",
 }
 
 # Same-fact paraphrases (airfare/flight), not retrieval expansions (cover→hotel).
@@ -275,16 +275,24 @@ def expand_to_containing_line(page_text: str, span: tuple[int, int]) -> tuple[in
     return (line_start, line_end)
 
 
-def expand_list_span(page_text: str, span: tuple[int, int]) -> tuple[int, int]:
+def expand_list_span(
+    page_text: str, span: tuple[int, int], *, bullets: bool = False
+) -> tuple[int, int]:
     """If the match is a list header or item, include sibling list items only.
 
     Walks backward first (so criterion D still captures A–C), then forward
     through bullets / A. B. C. items. Does not walk into the next legal
     paragraph. Caps length so Terms dumps stay out.
+
+    `bullets=True` also walks `-` siblings. Verify must not use that: a pass
+    bullet must not entail a flight claim. Harvest uses it to bind each sibling
+    as its own quoted claim.
     """
     start, end = span
     if not page_text:
         return span
+    if bullets:
+        start, end = expand_to_containing_line(page_text, (start, end))
     head = page_text[start:end]
     first = (head.split("\n") or [""])[0].strip()
     looks_header = (
@@ -293,7 +301,8 @@ def expand_list_span(page_text: str, span: tuple[int, int]) -> tuple[int, int]:
         or "criteria" in head.lower()
     )
     looks_lettered = bool(re.match(r"[A-I]\.\s+\S", first) or re.search(r"\b[A-I]\.\s+\S", head[:24]))
-    if not (looks_header or looks_lettered):
+    looks_bullet = bool(bullets and _LIST_LINE.match(first))
+    if not (looks_header or looks_lettered or looks_bullet):
         return span
 
     def _prev_line(s: int) -> tuple[int, str]:
@@ -401,20 +410,25 @@ def clip_quote_to_support(claim_text: str, quote: str) -> str:
         return quote
     dump = bool(re.search(r"#{2,}", quote))
     keep_list = _looks_structured_list(quote)
+    need = _expanded_toks(_distinctive_claim_toks(claim_text)) | _numbers(claim_text)
     if not dump and keep_list:
         cap = min(MAX_LIST_CHARS, 600)
-        if len(quote) <= cap:
-            return quote
-        cut = quote[:cap]
-        nl = cut.rfind("\n")
-        return cut[:nl] if nl > 80 else cut
-    if not dump and len(quote) <= MAX_EVIDENCE_CHARS:
+        kept = quote if len(quote) <= cap else quote[:cap]
+        if len(quote) > cap:
+            nl = kept.rfind("\n")
+            kept = kept[:nl] if nl > 80 else kept
+        have = _expanded_toks({t[0] for t in content_tokens(kept)}) | _numbers(kept)
+        if not need or (need & have):
+            return kept
+        # Prefix clip dropped the supporting date/fact (FAQ November 14th after a service list).
+    if not dump and len(quote) <= MAX_EVIDENCE_CHARS and (not need or need & (
+        _expanded_toks({t[0] for t in content_tokens(quote)}) | _numbers(quote)
+    )):
         return quote
     parts: list[str] = []
     for block in re.split(r"(?:\n+|#{2,4}\s+)", quote):
         parts.extend(_split_sentences(block))
     parts = [p.strip() for p in parts if p and p.strip()]
-    need = _expanded_toks(_distinctive_claim_toks(claim_text)) | _numbers(claim_text)
     best, best_n = quote[:MAX_EVIDENCE_CHARS], -1
     for p in parts:
         if len(p) < 12:
@@ -519,10 +533,13 @@ def verify_summary(
     if question:
         blob_toks = _expanded_toks(_distinctive_claim_toks(" ".join(blob_texts)))
         leaked = []
+        q_echo = _distinctive_claim_toks(question)
         for tok in _distinctive_claim_toks(summary):
             if len(tok) < 6:
                 continue
-            if tok not in _distinctive_claim_toks(question):
+            if tok not in q_echo:
+                continue
+            if tok not in _FACTISH:
                 continue
             if tok in blob_toks or any(e in blob_toks for e in _SYNONYM.get(tok, [])):
                 continue

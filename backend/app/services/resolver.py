@@ -95,6 +95,8 @@ def slot_of(text: str) -> str | None:
             "by november",
             "by nov",
             "cannot be guaranteed",
+            "submitted",
+            "by when",
         )
     )
     nov_deadline = bool(re.search(r"nov(?:ember|\.)?\s*1[34]", t))

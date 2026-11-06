@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** `30d420e` (PR #1), F13 on top of F12 pin `6f5aac2` / salvage `257e811` / F11 `17b43c7`. Live AWS zip-stamp **`257e811` is a deploy label, not zip integrity** — packaged `generator.py` was 198 bytes off the git blob. Docs-only `31a2392` is not a code fix. **Not production-complete.** Do not treat health `git_sha` as proof the zip matched git.
+**Current branch head at time of this note:** F14 on PR #1 (on top of F13 `30d420e`). Live AWS **`30d420e` packaging is live-confirmed** (115/115 git blobs, 22/22 Lambda app files). Semantic quality is **not** green. Docs-only `31a2392` is not a code fix. **Not production-complete.**
 
 How to read status:
 
@@ -157,7 +157,19 @@ Do not treat a mock pass as production-valid under Nova variation.
 - **Root cause (answer quality, independent of the mixed zip):** F11 core-token entailment (`len>=6` must appear in the span) over-fired on Nova question-echo (`attendees`, `coverage`, `package`, `provide`) even when the quote was the Terms benefits list — hard refuse despite clear grant sources. Unslotted **count** clashes (10-minute reserved seat vs 30–45 travel minutes) inherited the question topic → false venue conflict. Salvage ranked program-name overlap over pass/flight/hotel bullets, so empty-claim recovery missed benefits. Broad hotel-suite questions refused with the generic source-backed line instead of docs-don't-specify. Eligibility list quotes still exceeded 600 chars on live (clip cap was not in the mixed zip).
 - **Change (`30d420e`; `parse_llm_json` semantics unchanged):** (1) Pack **`git archive HEAD backend/app` only**. Write `app/_build_manifest.txt` (git blob id per file). `git hash-object` the packed file vs `HEAD:backend/app/...` and **fail the pack** on drift. Stamp `_build_meta.py`. Dirty worktree files are not packed. Do **not** restore `endswith("}")` last-claim cutting. (2) Entailment: question-echo tokens may be absent from the quote; **FACTISH** tokens (hotel / flight / student / suite / pass / negation / numbers) still must appear. Keep the grant supported list; do not force every claim one-by-one; do not accept unsupported student-yes or suite prohibition. (3) Duration questions also skip unslotted minute/hour count clashes; non-date clashes require a native shared slot. (4) Salvage scores expanded question facts over brand-name overlap so empty LLM claims bind pass/flight/hotel bullets, not marketing paragraphs. (5) Room-type/suite with no such fact in claims → refuse `unspecified` (“documents don't specify”). (6) Published list quotes cap at 600 chars after backward list expand (age 21 stays in the eligibility span). Bounded rewrite stays two turns. No canned grant line, no claim-join primary, no extractive dump.
 - **Verification:** Mock — `tests/unit/test_package_tree.py` (archive + manifest + `incomplete_last` kept); `test_parse_llm_json_repair_does_not_drop_complete_last_claim`; `test_attendees_question_echo_does_not_drop_benefits_claim`; `test_package_question_echo_does_not_drop_benefits_claim`; `test_unslotted_session_minutes_do_not_conflict_with_travel_buffer`; hotel suite pipeline requires refused + don't-specify; who-eligible quotes <600 and include 21; empty-claims salvage must surface pass+flight+hotel, not dump, not hard-refuse. `pytest -q`: 123 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1.**
-- **Status:** Mock-resolved. **Pending live** on a pack-from-git deploy of this head (100% manifest match), then a full production re-run. F11/F12 are **not** live-confirmed-fixed: the `257e811` stamp mixed trees. Access Nov 14 quotes, LLM eligibility A–D in the summary, student answers grounded on criterion B (not invented), and venue_04 refuse remain pending live. Do not score a refusal as PASS when the documents answer.
+- **Status:** Packaging **live-confirmed-fixed** on deploy `30d420e` (see F14 live snapshot). Semantic F11/F12 classes were **not** green on that run.
+
+### F14 — Live `30d420e` packaging confirmed; remaining semantic misses
+
+- **Deploy identity (code-only Lambda 02:24 EST + Amplify job 8; no IAM / resource-config change):** exact commit `30d420eb9700b4223ce3882f9871c3386ae58870`. Source integrity **115/115** git blob match; Lambda app **22/22** manifest match; health `git_sha` matches that commit. Lambda LastModified `2026-11-06T07:24:50.000+0000`, codeSha256 `9aB6c4bpqw3eSZtCMWMsdoIJNfSf5KxKfA3kf3l0Rm4=`. Amplify job **8 SUCCEED**; Basic Auth true; frontend noauth HTTP 401. Env keys preserved. Raw: `tests/fixtures/live_30d420e/REPORT.md` + `FAILURES.md` (source path `/workspace/abw-deploy/live-30d420e/` was not mounted here).
+- **Scorer-corrected live (not production-complete):** grant **13/16**, venue **2/4**, access **strict 0/4** (PWD 2), other **4/7**. `quote_over_600=False`. `production_valid=False`. hotel_room docs-unspecified **PASS**. Packaging class is done; these 12 rows are answer quality.
+  - Grant **11**: JSON claims “registration” / “sessions” not in Terms; both dropped; salvage did not bind Program Benefits (retrieve returned session pages). **13**: `no_support` (`generator=None`) — “summarize … coverage” failed lexical support. **16**: repaired JSON kept pass only; `short_answer` narrowed; sibling flight/hotel never became claims.
+  - Venue **02/04**: Compatible (false session conflict gone) but refused after 3 JSON turns. Agenda line “Allow additional time for travel between properties.” exists. Salvage treated `conference` as a required fact and hid the buffer sentence.
+  - Access **01/03**: conflict lead has both dates; quotes are only Nov. 13 — FAQ “November 14th” sits after a long service list, prefix clip dropped it. **02**: question “accommodation … submitted” has no `deadline`/`Nov` token so the resolver skipped the date clash; `verify_summary` then dropped the rewrite as question-echo leak → empty summary. **04**: only Nov. 13 CART; FAQ not in the first retrieve; `by when` was not a deadline slot.
+  - Students: “Students can apply” not entailed; salvage did not bind criterion B + age 21. student2 invented “do not specify” (unsupported negative). Elig: D/E/G claims not entailed; age 21 absent. Terms A/B are the source.
+- **Change (this commit):** (1) One extra retrieve with EXPAND tokens when those facts are missing, and when an accessibility-deadline question has fewer than two dates (`received by November`). (2) After verify, harvest **sibling list items** as their own quotes (`expand_list_span(..., bullets=True)` only here — a pass bullet still cannot entail a flight claim). Coverage questions recover flight/hotel; eligibility/student recover A (21) next to B. (3) Clip a structured list by the claim’s numbers/tokens so November 14th at the end of the FAQ is kept. Resolver injects the containing sentence, not a 480-char prefix. (4) `slot_of`: `submitted` / `by when` count as deadline-ish with accessibility wording. (5) Summary question-echo of non-FACTISH words is allowed (`accommodation`/`submitted`); `student`/`hotel`/`suite` still cannot leak. (6) Salvage no longer requires FACTISH `conference`; EXPAND `coverage`/`summarize`/`buffer`/`moving`. No canned grant sentence, no claim-join primary, no excerpt dump. Suite unspecified unchanged.
+- **Verification:** Mock — `test_pass_only_claim_recovers_sibling_flight_and_hotel`; `test_registration_session_claims_fall_back_to_program_benefits`; `test_summarize_coverage_is_not_no_support`; `test_venue_buffer_empty_llm_claims_bind_additional_time`; `test_clip_keeps_november_14_after_accessibility_service_list`; `test_summary_question_echo_accommodation_is_not_a_leak`; `test_accessibility_accommodation_submitted_keeps_both_dates`; student salvage requires 21 + student, not “do not specify”; hotel suite still refused + don’t-specify. `pytest -q`: 130 passed. evals: 25 passed. Frontend tests: 20 passed. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1.**
+- **Status:** Mock-resolved. Packaging live-confirmed on `30d420e`. Semantic **pending live** on this F14 head. Not production-complete.
 
 ### F9 — Generator default / “answer only” UI
 
@@ -190,6 +202,18 @@ Not a re-run of `8d41fdf`. Report: `tests/fixtures/live_ad4808_qa/REPORT.md`. Co
 | Students / eligible / suite | 4 | 3 fail, 1 incomplete D. | Entailment + list expand; E11, E15 |
 | France / prior | 2 | pass | Unchanged |
 | **Total** | **37** | **22 / 4 defect / 11 fail** | Mock-resolved; **not production-valid** |
+
+## Live snapshot (`30d420e`) — packaging confirmed, semantics not green
+
+Deploy: Lambda 2026-11-06 02:24 EST, codeSha256 `9aB6c4bpqw3eSZtCMWMsdoIJNfSf5KxKfA3kf3l0Rm4=`, Amplify job 8 SUCCEED, Basic Auth true, noauth 401. **115/115 git blobs + 22/22 Lambda app files** match `30d420eb9700b4223ce3882f9871c3386ae58870`. Report: `tests/fixtures/live_30d420e/REPORT.md`. Failures: `tests/fixtures/live_30d420e/FAILURES.md`.
+
+| Group | Live on `30d420e` | How to read it |
+| --- | --- | --- |
+| Packaging | **PASS** | First blob-proven deploy. Health SHA = git SHA = zip. |
+| Grant | **13/16** | 11 registration/session refuse; 13 no_support; 16 pass-only short_answer. 06/14 scoped F+H PASS. |
+| Venue | **2/4** | False session conflict gone. 02/04 refuse despite “Allow additional time”. |
+| Accessibility | **strict 0/4** (PWD 2) | 01/03 Nov14 unquoted. 02 empty (question-echo + no slot). 04 Nov13-only CART. |
+| Other | **4/7** | hotel_room unspecified PASS. students refuse. elig missing 21. dates/france/prior PASS. |
 
 ## Live snapshot (`257e811` zip-stamp, disputed integrity) — production, not complete
 
@@ -256,6 +280,12 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | Hotel room unspecified (F13) | `test_hotel_suite_unsupported_negative_is_not_published` (refused + don't specify) |
 | Eligibility list ≤600 with age 21 (F13) | `test_who_is_eligible_*`, `test_eligibility_d_quote_expands_to_earlier_list_items` |
 | Empty-claim salvage binds benefits bullets (F13) | `test_llm_empty_claims_refuses_instead_of_dumping_terms` (pass+flight+hotel, no dump) |
+| Sibling list harvest (F14) | `test_pass_only_claim_recovers_sibling_flight_and_hotel`; pass-only quote still cannot verify a flight claim |
+| Grant retrieve/support (F14) | `test_registration_session_claims_fall_back_to_program_benefits`; `test_summarize_coverage_is_not_no_support` |
+| Venue buffer salvage (F14) | `test_venue_buffer_empty_llm_claims_bind_additional_time` |
+| FAQ November 14th quote (F14) | `test_clip_keeps_november_14_after_accessibility_service_list`; `test_accessibility_accommodation_submitted_keeps_both_dates` |
+| Summary question-echo (F14) | `test_summary_question_echo_accommodation_is_not_a_leak`; student leak still fails |
+| Students 21 + B, not invented yes/no (F14) | `test_student_claim_not_entailed_by_application_period_is_dropped` (21 + student; no “do not specify”) |
 | Grant coverage semantics (mock extractive claims) | eval `E2` in `evals/questions.json` |
 | Multi-turn / history not evidence | `evals/chat_cases.json`, `tests/test_evals.py` |
 | LLM default | `frontend/lib/generatorMode.ts`, `frontend/lib/generatorMode.test.ts` |

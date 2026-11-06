@@ -24,6 +24,8 @@ def test_natural_grant_paraphrases_are_supported():
         "Will ABW cover my flight and hotel?",
         "What will I receive if I'm selected for the ABW grant?",
         "Please tell me: What does the All Builders Welcome Grant cover?",
+        "Can you summarize ABW grant coverage?",
+        "What does the grant cover for re:Invent?",
     ):
         assert _lexical_support(q, hits), q
 

@@ -1,3 +1,4 @@
+import re
 from pathlib import Path
 
 from app.services.verify import (
@@ -499,6 +500,25 @@ def test_hotel_suite_negative_is_not_entailed_by_hotel_bullet():
         TERMS_PAGE,
     )
     assert not ok
+
+
+def test_summary_question_echo_accommodation_is_not_a_leak():
+    """Live 30d420e access_02: question verbs must not empty a Nov. 13 summary."""
+    ok, why = verify_summary(
+        "Accessibility accommodation requests need to be submitted by Nov. 13, 2026.",
+        ["The deadline for all requests is Nov. 13, 2026."],
+        ["The deadline for all requests is Nov. 13, 2026."],
+        question="When do accessibility accommodation requests need to be submitted?",
+    )
+    assert ok, why
+
+
+def test_clip_keeps_november_14_after_accessibility_service_list():
+    faq = (ROOT / "kb/official/2026/faqs-accessibility.md").read_text()
+    clipped = clip_quote_to_support("all requests must be received by November 14th", faq)
+    assert re.search(r"November 14", clipped, re.I)
+    assert "####" not in clipped
+    assert len(clipped) < 400
 
 
 def test_summary_does_not_keep_question_term_students_without_quote():
