@@ -44,6 +44,8 @@ PYTHONPATH=backend python -m evals.run_evals
 
 Both must pass without AWS credentials. The tree must not mention the previous prototype's institution or its academic-policy corpus.
 
+Error/fix history (dumps, nested sources, false date conflicts, live vs mock): [BUILD-LOG.md](./BUILD-LOG.md).
+
 ## Optional: real AWS
 
 1. Copy `backend/.env.example` to `backend/.env`.
