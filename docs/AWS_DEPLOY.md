@@ -1,6 +1,8 @@
 # AWS deployment notes
 
-Local mock mode is the default. This document records the **safe, reproducible** Amplify + Lambda + API Gateway + DynamoDB + Bedrock path used for the deployed MVP. It does not contain credentials, account ids, knowledge-base ids, or Amplify app ids.
+Local mock mode is the default. This document records the **safe, reproducible** Amplify + Lambda + API Gateway + DynamoDB + Bedrock path used for the deployed MVP. It does not contain credentials, account ids, or knowledge-base ids.
+
+GitHub Actions OIDC onto the existing Lambda/Amplify (code zip only, env and basic auth preserved): [GITHUB_AWS_DEPLOY.md](./GITHUB_AWS_DEPLOY.md). That path is manual, production-environment gated, and dry-run by default. It does not ingest the KB or change DynamoDB/CORS.
 
 Live vs mock failure history: [BUILD-LOG.md](./BUILD-LOG.md). Do not treat a mock-green suite as production-valid under model variation.
 
@@ -14,8 +16,8 @@ The frontend is a static Next.js export. Amplify should **not** use the Next.js 
 - Build: `npm ci && npm run build`
 - Artifact directory: `out/` (from `output: "export"` in `frontend/next.config.mjs`)
 - Images: unoptimized (required for static export)
-- Environment: `NEXT_PUBLIC_API_URL=https://YOUR_API_GATEWAY_DOMAIN`
-- Connect the GitHub repo; branch deploys and HTTPS are managed by Amplify.
+- Environment: `NEXT_PUBLIC_API_URL=https://YOUR_API_GATEWAY_DOMAIN` (baked in at `npm run build` for zip deploys)
+- Production updates: GitHub Actions zip to the existing Amplify app/branch ([GITHUB_AWS_DEPLOY.md](./GITHUB_AWS_DEPLOY.md)). That does not change branch basic auth.
 - Optional: Route 53 custom domain.
 
 Local development still uses `npm run dev` (see [LOCAL_SETUP.md](./LOCAL_SETUP.md)). Do not commit `frontend/out/` or `.next/`.
@@ -25,7 +27,7 @@ Local development still uses `npm run dev` (see [LOCAL_SETUP.md](./LOCAL_SETUP.m
 The FastAPI app is Lambda-ready via Mangum:
 
 - Handler: `app.lambda_handler.handler` (or `app.main.handler`)
-- Runtime: Python 3.12
+- Runtime: Python 3.13 (matches live Lambda; CI packages with 3.13. Do not set a custom runtime via `UpdateFunctionConfiguration` — deploy updates code only.)
 - Package `backend/` (install `requirements.txt` into the bundle or a Lambda layer). Local zip, gitignored:
 
       bash scripts/package_lambda.sh
@@ -50,7 +52,7 @@ Use placeholders for ids and origins. Values below match the deployed MVP knobs 
 | `ABW_EVENT_YEAR` | `2026` | Default event year. |
 | `DDB_TABLE_PREFIX` | `abw-connect` | Table names `abw-connect-*`. |
 | `GENERATOR_MODE` | `auto` | Backend stays auto; the UI defaults to LLM and POSTs `mode: llm`. |
-| `LLM_TIMEOUT_S` | `15` | Then extractive fallback. |
+| `LLM_TIMEOUT_S` | `15` | Bounded LLM retries; then refuse or empty summary. **No extractive dump fallback in LLM mode** (removed in `7450b56`). |
 | `CORS_ORIGINS` | `https://YOUR_AMPLIFY_DOMAIN` | Comma-separated if more than one origin. |
 
 Optional (only if you override defaults): `REWRITE_TIMEOUT_S`, `ABW_RETRIEVE_K`, `S3_KB_BUCKET`, `S3_KB_PREFIX`, `BEDROCK_DATA_SOURCE_ID`.
@@ -104,7 +106,7 @@ Not wired in the MVP. When added: Amplify Auth, API Gateway JWT authorizer, and 
 ## Checklist
 
 - [ ] Amplify app pointed at `frontend/`, artifact `out/`, `NEXT_PUBLIC_API_URL` set
-- [ ] Lambda packaged from `scripts/package_lambda.sh` (or equivalent) and HTTP API deployed
+- [ ] Lambda packaged from `scripts/package_lambda.sh` (Python 3.13) and HTTP API deployed. GitHub zip deploy: [GITHUB_AWS_DEPLOY.md](./GITHUB_AWS_DEPLOY.md) (OIDC, no access keys).
 - [ ] Lambda env matches the table above; no custom `AWS_REGION`; no access keys
 - [ ] CORS matches the Amplify origin
 - [ ] Four DynamoDB tables created

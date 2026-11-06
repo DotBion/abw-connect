@@ -4,7 +4,7 @@ The MVP runs fully offline in **mock mode**: a lexical index over `kb/`, an in-m
 
 ## Prerequisites
 
-- Python 3.11+ (3.12 is fine)
+- Python 3.11+ locally (live Lambda and CI use **3.13**)
 - Node.js 20+
 - npm
 
@@ -54,4 +54,4 @@ Error/fix history (dumps, nested sources, false date conflicts, live vs mock): [
 4. Upload and ingest: `python scripts/upload_kb.py`
 5. Create DynamoDB tables as in [AWS_DEPLOY.md](./AWS_DEPLOY.md).
 
-`GENERATOR_MODE=llm` then uses Bedrock Converse. Timeouts fall back to extractive and the response includes `generator_error`.
+`GENERATOR_MODE=llm` then uses Bedrock Converse. Timeouts and empty LLM answers **do not** fall back to extractive dumps; the API refuses or leaves `summary` empty and may set `generator_error`.

@@ -41,4 +41,5 @@ evals/.cache/
 
 # Local AWS packaging — never commit bundles or staging zips
 lambda-dist/
+amplify-dist/
 *.zip

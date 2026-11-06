@@ -11,10 +11,10 @@ Architecture preference: AWS-managed services so a small team can ship without r
 | Component | Technology | Responsibility |
 | --- | --- | --- |
 | Frontend | Next.js + Tailwind CSS | Chat interface and advisor dashboard |
-| Frontend hosting | AWS Amplify Hosting | Managed frontend hosting and Git CI/CD |
+| Frontend hosting | AWS Amplify Hosting | Static export; production zip deploy from GitHub Actions (branch basic auth stays) |
 | API layer | Amazon API Gateway | HTTPS REST to the backend |
-| Backend | Python FastAPI on AWS Lambda (Mangum) | Orchestration: retrieve → support check → resolve → generate → verify |
-| Generation | Amazon Bedrock Converse (model id configurable) | Cited JSON claims; timeout falls back to extractive |
+| Backend | Python 3.13 FastAPI on AWS Lambda (Mangum) | Orchestration: retrieve → support check → resolve → generate → verify |
+| Generation | Amazon Bedrock Converse (model id configurable) | Cited JSON claims. LLM timeout / empty answer refuses or leaves the summary empty — **no extractive dump fallback in LLM mode** |
 | Retrieval | Amazon Bedrock Knowledge Bases **Retrieve** (not RetrieveAndGenerate) | Passages from S3 documents |
 | Document storage | Amazon S3 + `kb/` in repo | Markdown sources and `.metadata.json` sidecars |
 | Application database | Amazon DynamoDB | Chat history, feedback, unanswered questions |
