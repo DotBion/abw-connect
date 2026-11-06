@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F17 on PR #1 (sha in the following pin commit). Live AWS last reported at **`e360f05`** (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) — see snapshot below. **F17 is mock-resolved only — not live validated. Do not deploy from this note.**
+**Current branch head at time of this note:** F17 code `406af29` (`406af29674b2b98aa42f4f9d71d7e49767a626b0`) on PR #1. Live AWS last reported at **`e360f05`** (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) — see snapshot below. **F17 is mock-resolved only — not live validated. Do not deploy from this note.**
 
 **Environment replacement (audit, not an application failure):** The assistant code environment / parent box was replaced during audit. Scratch `/workspace` live traces from that box are not reliable or readable afterward. Reproducible evidence must live in Git (`tests/fixtures/live_*`, this journal). Lost local paths are not a product bug.
 
@@ -273,7 +273,7 @@ Students scorer `hard_yes_with_conditional`: summary “Yes, students can apply 
 - **Aha:** A special-case primary that is “correct” for one FAQ still trains the product to answer from code. Validators must check *facts* (both values + sources), not accept a string template. Date extraction in the resolver is legitimate; expected written output in `present.py` is not.
 - **Held (do not regress):** independent Nov. 13 + November 14th quotes; venue-time not an event-date clash; hotel-room unspecified refusal; off-topic pizza; reapplication; grant F16 retrieve/slot gates.
 - **Verification:** `tests/unit/test_present.py` (paraphrases, money/age, reject canned/one-sided); pipeline onesided + conflict-prose + Dec4 noise; `frontend/lib/presentAnswer.test.ts`; eval `E3` no longer requires the word “disagree” or the template. `pytest -q`: **154 passed**. evals: **25 passed**. Frontend: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
-- **Status:** Mock-resolved. **Pending live** on a new deploy of this F17 commit. Do not treat `e360f05` live as F17.
+- **Status:** Mock-resolved. **Pending live** on a new deploy of `406af29674b2b98aa42f4f9d71d7e49767a626b0`. Do not treat `e360f05` live as F17.
 
 ## Live snapshot (`e360f05`) — executor-reported; not locally inspected
 
