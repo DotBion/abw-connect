@@ -58,8 +58,20 @@ EXPAND = {
     "venues": ["properties", "venue"],
     "properties": ["venues", "venue"],
     "long": ["minutes", "time"],
-    "student": ["university", "eligibility", "career"],
-    "students": ["university", "eligibility", "career"],
+    "student": ["university", "eligibility", "career", "21"],
+    "students": ["university", "eligibility", "career", "21"],
+    "undergrad": ["student", "students", "university", "eligibility", "21"],
+    "undergrads": ["student", "students", "university", "eligibility", "21"],
+    "undergraduate": ["student", "students", "university", "eligibility", "21"],
+    "college": ["university", "student", "students"],
+    "qualify": ["eligible", "eligibility", "21"],
+    "qualifies": ["eligible", "eligibility", "21"],
+    "campus": ["venues", "properties", "venue"],
+    "campuses": ["venues", "properties", "venue"],
+    "transit": ["travel", "venues", "properties", "time"],
+    "across": ["between", "venues", "properties"],
+    "reapply": ["subsequent", "cohorts", "selected"],
+    "rejected": ["selected", "reapply", "subsequent"],
 }
 
 HEADING = re.compile(r"^(#{2,4})\s+(.*)$")

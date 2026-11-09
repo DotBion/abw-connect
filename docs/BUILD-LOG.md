@@ -2,7 +2,7 @@
 
 Failure log for the source-backed chat path: retrieve → support → resolve → generate → verify → present. Unit/eval results are mock (no AWS). Live Bedrock/Nova results are separate and must not be inferred from mocks.
 
-**Current branch head at time of this note:** F17 code `406af29` (`406af29674b2b98aa42f4f9d71d7e49767a626b0`) on PR #1. Live AWS last reported at **`e360f05`** (`e360f0595be8cb9cd036f4175e7b7150fdfe39df`) — see snapshot below. **F17 is mock-resolved only — not live validated. Do not deploy from this note.**
+**Current working tree at time of this note:** F18 local corrections on exact tip `008a222e` / app identity `406af29` (`406af29674b2b98aa42f4f9d71d7e49767a626b0`). Live AWS last reported as F17 deploy of that identity (journal tip `008a222e`) — see live-008a222 snapshot. **F18 is mock-resolved only — not live validated. Do not deploy from this note. PR #1/#2 remain unmerged.**
 
 **Environment replacement (audit, not an application failure):** The assistant code environment / parent box was replaced during audit. Scratch `/workspace` live traces from that box are not reliable or readable afterward. Reproducible evidence must live in Git (`tests/fixtures/live_*`, this journal). Lost local paths are not a product bug.
 
@@ -275,6 +275,44 @@ Students scorer `hard_yes_with_conditional`: summary “Yes, students can apply 
 - **Verification:** `tests/unit/test_present.py` (paraphrases, money/age, reject canned/one-sided); pipeline onesided + conflict-prose + Dec4 noise; `frontend/lib/presentAnswer.test.ts`; eval `E3` no longer requires the word “disagree” or the template. `pytest -q`: **154 passed**. evals: **25 passed**. Frontend: **20 passed**. `tsc --noEmit` clean. **Did not deploy. Did not merge PR #1. Does not claim live validated.**
 - **Status:** Mock-resolved. **Pending live** on a new deploy of `406af29674b2b98aa42f4f9d71d7e49767a626b0`. Do not treat `e360f05` live as F17.
 
+### F18 — Live `008a222` / app `406af29` residual empties, onesided access, campus drift (local only)
+
+- **Live evidence (immutable):** `/workspace/abw-deploy/live-008a222/` + `qa-evidence.zip`. Cold n31: grant **14/16**, venue **4/4**, access strict **4/4**, other **6/7**. Retry: grant_11 pass; grant_13 hotel miss; student1 empty. Stress n28: grants 11/11; access 2/5 onesided/empty; venue 2/4 campus→accessible-transport; student 1/2 missing 21; elig 1/2 empty; prior 0/1 empty. **production_valid: false.** Canned conflict warning is absent on this tip; failures differ.
+- **Root causes (from raw traces, not score labels alone):**
+  1. **Rewrite best-pick bug:** for non-coverage questions, `_summary_slot_count` ties at 0 so the first incomplete short_answer (missing age 21) stayed `best`; the later age-21 draft was discarded and `_age_21_required_missing` then nulled the summary → empty student/elig answers despite valid claims.
+  2. **Verifier over-hard on framing:** `verify_summary` rejected question-echoed period words (`day` / `year`) and the framing noun `eligibility` even when quotes supported the facts → empty prior/elig/access paraphrases after rewrite.
+  3. **`summary_covers_question` over-strict:** boilerplate subtraction left rare distinctive tokens (e.g. `tech` vs `technology`) so a complete age-21 student draft failed coverage and fed the empty path.
+  4. **Access onesided under paraphrase:** “arrive” / “cutoff” / “last day” / “ASL” did not always slot as `accessibility_request_deadline`, so dual-date top-up/splice never ran and Nov 14 never entered claims.
+  5. **Venue campus drift:** “campuses” / “getting across … campus” / “transit buffer” were weak duration signals; retrieval preferred accessible-transportation FAQs over the 30–45 / additional-time buffer evidence.
+  6. **Undergrad paraphrase:** `undergrads`/`qualify` missed student EXPAND/lexical support → `no_support` refusal with empty passages.
+  7. **Grant hotel omit (grant_13):** hotel named in LLM answer but not in verified claims; Bedrock Terms slices without the hotel bullet were not refilled before rewrite.
+- **Change (general pipeline; no canned primary strings):**
+  1. `_rewrite_from_verified_claims` ranks by age-21 ok → coverage slots ok → slot count; soft-accept coverage omissions for retry; never keep an age-21-missing draft over a later complete one; do not return null when a verify-ok rewrite exists.
+  2. `verify_summary` allows period words echoed from the question (or present in claim text); summary question-echo leak uses `_SUMMARY_FACTISH` without framing `eligibility`; `omitted_claim_texts` covers a claim when any focus token (incl. quote) appears in the summary; add undergrad/tech/qualify synonyms.
+  3. Broader accessibility deadline slot + pre-resolve splice of date-bearing hits; duration regex + EXPAND for campus/transit/across; student/undergrad/reapply intent top-up; lexical support for undergrad paraphrases when student evidence is present.
+  4. One targeted Program Benefits retrieve when coverage slots still missing from claims after sibling/fill (hotel/flight/pass).
+- **Aha:** A soft “omits verified facts” failure must not erase the only age-21-complete rewrite when slot-count ties at zero. Validators should reject invention, not conversational framing that the question already used.
+- **Strictness correction (review):** Soft-accepting every `summary_covers_question` miss was a genuine regression — it published answers that ignored question-scoped supported constraints (e.g. eligibility employee exclusion) whenever the miss was not a grant slot. Restored **hard reject** on coverage miss (`_accept_rewrite` returns `(None, omitted)`). `omitted_claim_texts` again requires **distinctive signal facts** (not any shared tech/career token); coverage focus uses claim **text** (not fat quotes); apply/qualify scopes out barriers/meta; requirements asks keep employee/previous signals; weak marketing leftovers after boilerplate do not force omission. Unaccepted drafts never become `best`. Period-echo / eligibility framing / rewrite ageOk→slotsOk ranking / retrieval paraphrases preserved.
+- **Limitations (honest):** Mock-green ≠ live Nova. Hard coverage still depends on salvage/LLM producing the right relevant claims; over-retrieved off-slot units are filtered for known noise (voucher/deferral/hotel-under-21) but not every possible neighbor. Live scores are not claimed.
+- **Held:** no hardcoded grant/conflict/benefit sentences; LLM writes every substantive primary; hotel-room unspecified refusal; off-topic France/pizza; generic+scoped grant; dual independent accessibility quotes when both sides exist; F17 canned-template rejection.
+- **Verification (local mock only):** `tests/integration/test_live_f18_pipeline.py` (+ hard-reject / emotional / F17-shape); unit period/eligibility/campus/undergrad + weak-tech + missing-employee cases. `pytest -q`: **177 passed**. evals: **25 passed**. Frontend tests: **20 passed** (`node --experimental-strip-types --test lib/*.test.ts`; package.json `npm test` still carries Node 24-incompatible `--experimental-default-type`). `tsc --noEmit` clean. No NYU application references. **Did not deploy. Did not change AWS. Did not merge or edit PRs. Cloud agent blocked by quota — local scratch only.**
+- **Status:** Mock-resolved. **Not production-valid.** Needs a separate live cold+stress on a future deploy of this patch. Parent owns commit/PR route.
+
+## Live snapshot (`008a222` tip / app `406af29`) — F17 deploy, F18 baseline
+
+Immutable reports under `/workspace/abw-deploy/live-008a222/`.
+
+| Item | Value |
+| --- | --- |
+| Docs/journal tip | `008a222e58377f064a5b3f34387baab7f3cc3df8` |
+| App code identity | `406af29674b2b98aa42f4f9d71d7e49767a626b0` |
+| Source integrity | 170/170 git blobs; Lambda app 22/22; frontend source 22/22 |
+| Lambda CodeSha256 | `1BGM8YKbqQp4Lhmo4i6f+tHYV+AlsVAUF9KJsvgRbUo=` (ET 2026-11-06T03:38:10-05:00) |
+| Amplify | job 12 SUCCEED; Basic Auth credential drift (frontend 401) — parent owns |
+| Cold n31 | grant 14/16, venue 4/4, access strict 4/4, other 6/7 |
+| Stress n28 | access 2/5, venue 2/4, student 1/2, elig 1/2, prior 0/1; grants 11/11 |
+| production_valid | **false** |
+
 ## Live snapshot (`e360f05`) — executor-reported; not locally inspected
 
 Copied from the live executor after the assistant environment was replaced. Git copy: `tests/fixtures/live_e360f05/REPORT.md`. This is **not** a claim that this agent opened the raw JSON.
@@ -387,6 +425,7 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 | LLM conflict prose, not canned lead (F17) | `test_llm_conflict_prose_is_kept_and_is_not_a_template`, `test_llm_onesided_deadline_summary_is_replaced_with_both_dates`, `verify_conflict_summary` paraphrases/money/age |
 | Student/elig visible age 21 (F17) | `test_student_claim_not_entailed_by_application_period_is_dropped`, `test_fat_chunk_*`, eval `E16` |
 | No empty “Here's what I can answer:” (F17) | `tests/unit/test_rewrite_smalltalk.py` |
+| Rewrite keep age-21 / elig / reapply / access arrive / campus buffer (F18) | `tests/integration/test_live_f18_pipeline.py`; `test_summary_allows_question_echoed_period_*`; `test_campus_and_transit_paraphrases_*`; `test_undergrad_qualify_paraphrase_is_supported` |
 | Venue-time not a week-date conflict | `tests/unit/test_resolver.py`, `test_venue_time_*`, eval `E6` |
 | Year token vs date snippet (F11) | `test_event_year_*`, `test_when_is_reinvent_does_not_refuse_on_year_token`, eval `E14` |
 | Question-scoped a11y clash vs travel (F11) | `test_venue_paraphrases_*`, eval `E13` |

@@ -260,14 +260,16 @@ class _EmptyClaimsNova:
         # asks for a short answer from verified units.
         if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
             if "21" in (user or "") and re.search(r"student|eligib", user or "", re.I):
-                return json.dumps(
-                    {
-                        "answer": (
-                            "Eligibility includes being at least 21 years of age; "
-                            "university students preparing for a career in technology are named among the criteria."
-                        )
-                    }
-                )
+                bits = [
+                    "Eligibility includes being at least 21 years of age",
+                    "university students preparing for a career in technology are named among the criteria",
+                ]
+                # Bounded rewrite prompts list omitted facts; include them when present.
+                if re.search(r"employee|affiliates", user or "", re.I):
+                    bits.append("applicants may not be an employee of AWS or its affiliates")
+                if re.search(r"previously|accepted a grant", user or "", re.I):
+                    bits.append("you must not have previously accepted a grant to the same Event")
+                return json.dumps({"answer": "; ".join(bits) + "."})
             return json.dumps(
                 {"answer": "The grant covers a conference pass, roundtrip flight, and hotel accommodations."}
             )

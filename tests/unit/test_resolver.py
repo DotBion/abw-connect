@@ -159,3 +159,26 @@ def test_venue_paraphrases_do_not_inherit_accessibility_deadline_conflict():
         res = resolve([FAQ, A11Y, travel], "travel", question=q)
         assert res["outcome"] != "unresolved_contradiction", q
         assert not any(p.get("outcome") == "unresolved_contradiction" for p in res["pairs"]), q
+
+
+def test_campus_and_transit_paraphrases_are_duration_questions():
+    from app.services.resolver import _DURATION_QUESTION, _question_skips_date_clash
+
+    for q in (
+        "Transit buffer between re:Invent campuses?",
+        "Any guidance on getting across the re:Invent campus?",
+        "How many minutes between venues should I plan?",
+    ):
+        assert _DURATION_QUESTION.search(q), q
+        assert _question_skips_date_clash(q)
+
+
+def test_accessibility_arrive_cutoff_slot():
+    from app.services.resolver import slot_of
+
+    for q in (
+        "When must accessibility requests arrive?",
+        "Last day to request ASL or accessibility services?",
+        "Accessibility services cutoff date for re:Invent 2026?",
+    ):
+        assert slot_of(q) == "accessibility_request_deadline", q

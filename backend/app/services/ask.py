@@ -44,6 +44,10 @@ _COVERAGE_VERBS = {
     "benefits", "package", "pay", "pays", "expenses", "costs", "components", "outline",
 }
 _GRANT_ISH = {"grant", "grantee", "abw", "builders", "scholarship", "funding"}
+_STUDENT_ISH = {
+    "student", "students", "undergrad", "undergrads", "undergraduate", "college",
+}
+_ELIG_ISH = {"eligible", "eligibility", "qualify", "qualifies", "requirements"}
 _QUESTION_UNIT = re.compile(
     r"(?i)^\s*(can i|what |when |where |who |why |how |do i|does |are you|is there|will there).{0,120}\?\s*$"
     r"|\?\s*$"
@@ -169,6 +173,13 @@ def _lexical_support(question: str, hits) -> bool:
         distinctive = [t for t in distinctive if t not in _PARAPHRASE_LIGHT]
         if not distinctive:
             return bool(_best_official_slots(hits) or found & {"builders", "welcome", "terms", "benefits"})
+    # Undergrad/qualify paraphrases: require student/eligibility evidence, not the surface wording.
+    qset = set(qtoks)
+    if qset & _STUDENT_ISH:
+        paraphrase = {"qualify", "qualifies", "undergrad", "undergrads", "undergraduate", "college"}
+        distinctive = [t for t in distinctive if t not in paraphrase]
+        if not distinctive:
+            return bool(found & {"student", "students", "university", "eligible", "21", "career"})
     if distinctive:
         hit = sum(1 for t in distinctive if present(t))
         return hit / len(distinctive) >= 0.34
@@ -390,10 +401,15 @@ def _intent_need_tokens(question: str, chunks) -> set[str]:
         }
         if len(days) < 2:
             need.update({"november", "received", "14th"})
-    if qtoks & {"student", "students"} and not (found & {"student", "students", "university"}):
+    if qtoks & _STUDENT_ISH and not (found & {"student", "students", "university"}):
         need.update({"university", "student", "21"})
-    if qtoks & {"eligible", "eligibility"} and "21" not in found:
-        need.update({"21", "eligible"})
+    if (qtoks & _ELIG_ISH or qtoks & _STUDENT_ISH) and "21" not in found:
+        need.update({"21", "years", "age"})
+    # Venue/campus travel-buffer paraphrases often retrieve accessible-transport instead.
+    if _DURATION_QUESTION.search(question or "") and not (
+        found & {"additional", "30", "45", "minutes", "properties"}
+    ):
+        need.update({"additional", "properties", "minutes", "venues"})
     return need
 
 
@@ -484,10 +500,23 @@ def _top_up_hits(retriever, question: str, hits, event_year: int, include_alumni
         if "hotel" in coverage_missing:
             extra.extend(["hotel", "accommodations"])
     # Getting-around "properties" is shuttle text, not the agenda buffer sentence (live venue_02).
-    if _DURATION_QUESTION.search(question or "") and "additional" not in found:
-        extra.extend(["additional", "time", "travel", "properties"])
+    # Campus/transit paraphrases similarly drift to accessible-transportation FAQs.
+    if _DURATION_QUESTION.search(question or "") and not (
+        found & {"additional", "30", "45", "minutes"}
+    ):
+        extra.extend(
+            ["additional", "time", "travel", "properties", "venues", "30", "45", "minutes"]
+        )
     date_gap = False
-    if slot_of(question or "") == "accessibility_request_deadline":
+    a11y_deadline = slot_of(question or "") == "accessibility_request_deadline"
+    if not a11y_deadline:
+        # Timing paraphrases ("arrive", "cutoff", "last day", "ASL") must still pull both dates.
+        ql = (question or "").lower()
+        if any(k in ql for k in ("accessib", "asl", "accommodat")) and any(
+            k in ql for k in ("arrive", "cutoff", "deadline", "last day", "by when", "when must", "request")
+        ):
+            a11y_deadline = True
+    if a11y_deadline:
         days = {
             (f[1], f[2])
             for h in hits or []
@@ -496,11 +525,13 @@ def _top_up_hits(retriever, question: str, hits, event_year: int, include_alumni
         }
         date_gap = len(days) < 2
         if date_gap:
-            extra.extend(["received", "by", "November", "14th"])
-    if qtoks & {"student", "students"} and not (found & {"student", "students", "university"}):
-        extra.extend(["university", "student", "21"])
-    if qtoks & {"eligible", "eligibility"} and "21" not in found:
-        extra.extend(["21", "years", "age", "eligible"])
+            extra.extend(["received", "by", "November", "14th", "Nov.", "13", "deadline"])
+    if qtoks & _STUDENT_ISH and not (found & {"student", "students", "university"}):
+        extra.extend(["university", "student", "21", "years", "age"])
+    if (qtoks & _ELIG_ISH or qtoks & _STUDENT_ISH) and "21" not in found:
+        extra.extend(["21", "years", "age", "eligible", "university", "student"])
+    if qtoks & {"reapply", "rejected", "previous", "previously", "again"} and "reapply" not in found:
+        extra.extend(["reapply", "subsequent", "cohorts", "not selected"])
     extra_toks = set()
     for t in tokenize(question or ""):
         extra_toks.update(EXPAND.get(t, []))
@@ -604,10 +635,12 @@ def _question_want_facts(question: str) -> set[str]:
         focus -= _SALVAGE_BRAND
     want = focus & _SALVAGE_FACTS
     qtoks = set(tokenize(question or ""))
-    if qtoks & {"student", "students"}:
+    if qtoks & _STUDENT_ISH:
         want.add("21")
-    if qtoks & {"eligible", "eligibility"}:
+    if qtoks & _ELIG_ISH or qtoks & _STUDENT_ISH:
         want.update({"21", "student", "university", "previously", "employee"})
+    if qtoks & {"reapply", "rejected", "again"}:
+        want.update({"reapply", "subsequent"})
     slot_toks = {"pass": "pass", "flight": "flight", "hotel": "hotel"}
     for slot in _needed_benefit_slots(question):
         want.add(slot_toks[slot])
@@ -717,7 +750,7 @@ def _short_evidence_claims(question: str, chunks: list[dict]) -> list[dict]:
             scored.append((score, n_fact, pi, ui, t))
     scored.sort(key=lambda row: -row[0])
     qtoks = set(tokenize(question or ""))
-    cap = 6 if qtoks & {"eligible", "eligibility", "student", "students"} else 4
+    cap = 6 if qtoks & (_ELIG_ISH | _STUDENT_ISH | {"reapply"}) else 4
     out = []
     for _n, _nf, pi, ui, t in scored[:cap]:
         out.append(dict(text=t, source=f"P{pi + 1}.U{ui}", quote=t, added_by="short_unit"))
@@ -893,7 +926,11 @@ def _coverage_slots_missing(question: str, summary: str, claims: list) -> list[s
 
 def _age_21_required_missing(question: str, summary: str, claims: list) -> str | None:
     qtoks = set(tokenize(question or ""))
-    if not (qtoks & {"student", "students", "eligible", "eligibility"}):
+    studentish = {
+        "student", "students", "undergrad", "undergrads", "undergraduate",
+        "eligible", "eligibility", "qualify", "qualifies",
+    }
+    if not (qtoks & studentish):
         return None
     blob = " ".join(f"{c.get('text') or ''} {c.get('quote') or ''}" for c in claims or [])
     if "21" not in set(tokenize(blob)):
@@ -953,6 +990,8 @@ def _accept_rewrite(
         return None, []
     okc, whyc = summary_covers_question(question, cand, claims)
     if not okc:
+        # Hard reject: question-scoped relevant claims must be represented. Omitted
+        # texts feed the next bounded rewrite prompt; the candidate is not accepted.
         dropped.append(dict(text=cand, source="answer", quote="", reason=whyc))
         return None, omitted_claim_texts(question, cand, claims)
     miss21 = _age_21_required_missing(question, cand, claims)
@@ -976,6 +1015,18 @@ def _summary_slot_count(question: str, summary: str, claims: list) -> int:
     return len(need & have)
 
 
+def _candidate_quality(question: str, summary: str, claims: list) -> tuple[int, int, int, int]:
+    """Rank rewrite candidates: age-21, benefit slots, question-scope covers, slot count."""
+    if not summary:
+        return (0, 0, 0, 0)
+    age_ok = 0 if _age_21_required_missing(question, summary, claims) else 1
+    miss = _coverage_slots_missing(question, summary, claims)
+    slots_ok = 0 if miss else 1
+    covers_ok = 1 if summary_covers_question(question, summary, claims)[0] else 0
+    n = _summary_slot_count(question, summary, claims)
+    return (age_ok, slots_ok, covers_ok, n)
+
+
 def _rewrite_from_verified_claims(
     gen,
     question: str,
@@ -988,9 +1039,8 @@ def _rewrite_from_verified_claims(
     writer = getattr(gen, "short_answer", None)
     if not callable(writer) or _timeout_error(gen_error):
         return None
-    last_ok = None
     best = None
-    best_n = -1
+    best_q = (-1, -1, -1, -1)
     omitted = None
     for _ in (1, 2):
         try:
@@ -1002,39 +1052,35 @@ def _rewrite_from_verified_claims(
             dropped.append(
                 dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
             )
-            return best or last_ok
+            break
         accepted, omitted = _accept_rewrite(cand, question, claims, dropped, conflict_ctx=conflict_ctx)
         if conflict_ctx:
             if accepted:
                 return accepted
             continue
-        n = _summary_slot_count(question, accepted or cand or "", claims)
+        # Only fully accepted candidates are eligible. Unaccepted drafts never become best
+        # (fixes empty student answers when a later age-21 draft existed but count tied at 0).
         if accepted:
-            if n > best_n:
-                best, best_n = accepted, n
-            if not omitted:
+            q = _candidate_quality(question, accepted, claims)
+            if q > best_q:
+                best, best_q = accepted, q
+            if q[0] and q[1] and q[2]:
                 return accepted
-            last_ok = accepted
             continue
         if omitted:
-            last_ok = cand
-            if n > best_n:
-                best, best_n = cand, n
+            # Hard-rejected; omitted facts feed the next bounded rewrite prompt only.
             continue
         break
     if conflict_ctx:
         return None
-    cand = best or last_ok
-    if cand and _needed_benefit_slots(question):
-        have = _slots_from_found(set(tokenize(cand)))
-        claim_slots: set[str] = set()
-        for c in claims or []:
-            claim_slots |= _slots_from_found(
-                set(tokenize(f"{c.get('text') or ''} {c.get('quote') or ''}"))
-            )
-        if (_needed_benefit_slots(question) & claim_slots) - have:
-            return None
-    if cand and _age_21_required_missing(question, cand, claims):
+    cand = best
+    if not cand:
+        return None
+    if _age_21_required_missing(question, cand, claims):
+        return None
+    if _coverage_slots_missing(question, cand, claims):
+        return None
+    if not summary_covers_question(question, cand, claims)[0]:
         return None
     return cand
 
@@ -1156,6 +1202,38 @@ def ask(
     if _grant_coverage_intent(question):
         topic = "grant"
     chunks = _splice_intent_chunks(question, [dict(h) for h in hits], chunks)
+    # Accessibility deadline paraphrases must keep both Nov 13 and Nov 14 evidence in play
+    # before resolve, or the conflict path never starts (live stress access onesided).
+    if slot_of(question or "") == "accessibility_request_deadline" or (
+        any(k in (question or "").lower() for k in ("accessib", "asl", "accommodat"))
+        and any(k in (question or "").lower() for k in ("arrive", "cutoff", "deadline", "last day", "by when", "when must", "request"))
+    ):
+        days = {
+            (f[1], f[2])
+            for h in chunks
+            for f in facts(_hit_text(h))
+            if f and f[0] == "date"
+        }
+        if len(days) < 2:
+            have = {h.get("id") for h in chunks}
+            for h in hits:
+                if h.get("id") in have:
+                    continue
+                hdays = {
+                    (f[1], f[2])
+                    for f in facts(_hit_text(h))
+                    if f and f[0] == "date"
+                }
+                if hdays - days:
+                    chunks.append(h)
+                    have.add(h.get("id"))
+                    days |= hdays
+                if len(days) >= 2 or len(chunks) >= 8:
+                    break
+            official = [c for c in chunks if c.get("source_type") == "official"]
+            primary_ids = {c["id"] for c in (official[:3] or chunks[:2])}
+            for h in chunks:
+                h["primary"] = h.get("id") in primary_ids
     res = resolve(chunks, topic, question=question)
     active = [c for c in chunks if c["id"] not in res["suppressed"]]
     # Official text that was suppressed only because of alumni never stays suppressed that way
@@ -1225,6 +1303,57 @@ def ask(
                 claims.append(c)
                 seen_q.add(q)
     claims = _dedupe_same_date_claims(claims)
+    # Live grant_13: Bedrock Terms slices often omit the hotel bullet; one more targeted
+    # retrieve keeps Program Benefits evidence available for missing-slot fill.
+    if _grant_coverage_intent(question):
+        need_slots = _needed_benefit_slots(question)
+        have_slots: set[str] = set()
+        for c in claims:
+            have_slots |= _slots_from_found(
+                set(tokenize(f"{c.get('text') or ''} {c.get('quote') or ''}"))
+            )
+        missing_slots = need_slots - have_slots
+        if missing_slots and retriever is not None:
+            q_bits = ["All Builders Welcome Grant Program Benefits"]
+            if "hotel" in missing_slots:
+                q_bits.extend(["hotel", "accommodations"])
+            if "flight" in missing_slots:
+                q_bits.extend(["roundtrip", "flight"])
+            if "pass" in missing_slots:
+                q_bits.extend(["conference", "pass"])
+            try:
+                more = retriever.retrieve(
+                    " ".join(q_bits),
+                    event_year=event_year,
+                    include_alumni=include_alumni,
+                    k=8,
+                )
+            except Exception:
+                more = []
+            more_dicts = [p.as_dict() if hasattr(p, "as_dict") else dict(p) for p in (more or [])]
+            if more_dicts:
+                active = _splice_intent_chunks(question, more_dicts + [dict(h) for h in active], list(active))
+                refill = _fill_missing_fact_claims(question, claims, active, retriever)
+                if refill:
+                    more_c, more_d = _collect_verified(refill, active, retriever, question=question)
+                    dropped.extend(more_d)
+                    seen_q = {(c.get("quote") or "").strip() for c in claims}
+                    for c in more_c:
+                        q = (c.get("quote") or "").strip()
+                        if q and q not in seen_q:
+                            claims.append(c)
+                            seen_q.add(q)
+                sib2 = _sibling_list_claims(question, claims, active, retriever)
+                if sib2:
+                    more_c, more_d = _collect_verified(sib2, active, retriever, question=question)
+                    dropped.extend(more_d)
+                    seen_q = {(c.get("quote") or "").strip() for c in claims}
+                    for c in more_c:
+                        q = (c.get("quote") or "").strip()
+                        if q and q not in seen_q:
+                            claims.append(c)
+                            seen_q.add(q)
+            claims = _dedupe_same_date_claims(claims)
     if _grant_coverage_intent(question) and claims:
         keep = []
         for c in claims:

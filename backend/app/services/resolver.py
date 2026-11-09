@@ -97,6 +97,11 @@ def slot_of(text: str) -> str | None:
             "cannot be guaranteed",
             "submitted",
             "by when",
+            "must arrive",
+            "arrive by",
+            "cutoff",
+            "last day",
+            "when must",
         )
     )
     nov_deadline = bool(re.search(r"nov(?:ember|\.)?\s*1[34]", t))
@@ -197,7 +202,9 @@ def _clash(fa: set[tuple], fb: set[tuple]) -> list[tuple]:
 _DURATION_QUESTION = re.compile(
     r"\b(how much time|how long|minutes|hours|leave between|between venues|"
     r"between properties|travel time|time should i leave|shuttle|"
-    r"buffer|moving between|transportation between|getting from one venue)\b",
+    r"buffer|moving between|transportation between|getting from one venue|"
+    r"between (?:re:?invent )?campus(?:es)?|across (?:the )?(?:re:?invent )?campus|"
+    r"transit buffer|getting across|travel between)\b",
     re.I,
 )
 _DATE_QUESTION = re.compile(r"\b(deadline|when is|what day|what date|which day)\b", re.I)

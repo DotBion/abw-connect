@@ -5,6 +5,8 @@ from app.services.verify import (
     clip_quote_to_support,
     expand_list_span,
     locate,
+    omitted_claim_texts,
+    relevant_verified_claims,
     summary_covers_question,
     verify,
     verify_summary,
@@ -563,3 +565,150 @@ def test_clip_quote_drops_heading_dump_to_supporting_sentence():
     assert "Nov. 13" in clipped
     assert "####" not in clipped
     assert len(clipped) < 400
+
+
+def test_summary_allows_question_echoed_period_day():
+    ok, why = verify_summary(
+        "The last day to request ASL services is Nov. 13, 2026.",
+        ["The deadline for all requests is Nov. 13, 2026."],
+        ["The deadline for all requests is Nov. 13, 2026."],
+        question="Last day to request ASL or accessibility services?",
+    )
+    assert ok, why
+
+
+def test_summary_allows_question_echoed_period_year_for_reapply():
+    quote = (
+        "If you are not selected for a cohort of the Program, you may reapply "
+        "for subsequent cohorts of the Program as long as you are eligible."
+    )
+    ok, why = verify_summary(
+        "If you were not selected last year, you may reapply for subsequent cohorts as long as you are eligible.",
+        [quote],
+        [quote],
+        question="If I was rejected last year, can I try ABW again?",
+    )
+    assert ok, why
+
+
+def test_summary_eligibility_framing_word_is_not_a_leak():
+    quotes = [
+        "you are at least 21 years of age; B.",
+        "you are within the first 5 years of your technology career, or you are a university student preparing for a career in technology.",
+    ]
+    ok, why = verify_summary(
+        "ABW eligibility requires you to be at least 21 years of age and a university student preparing for a career in technology or within the first 5 years of your technology career.",
+        quotes,
+        quotes,
+        question="What are the ABW eligibility requirements?",
+    )
+    assert ok, why
+
+
+def test_summary_still_rejects_invented_period_not_in_question_or_claims():
+    ok, why = verify_summary(
+        "Requests must arrive within one week of registration.",
+        ["The deadline for all requests is Nov. 13, 2026."],
+        ["The deadline for all requests is Nov. 13, 2026."],
+        question="When must accessibility requests arrive?",
+    )
+    assert not ok
+    assert "period" in why or "week" in why or "count" in why
+
+
+def test_eligibility_shared_tech_career_does_not_cover_constraints():
+    """Weak tech/career prose must not satisfy age/student/employee eligibility claims."""
+    claims = [
+        {
+            "text": "you are at least 21 years of age; B.",
+            "quote": "you are at least 21 years of age; B.",
+        },
+        {
+            "text": "you are a university student preparing for a career in technology.",
+            "quote": "you are a university student preparing for a career in technology.",
+        },
+        {
+            "text": "You may not be an employee of AWS or its affiliates.",
+            "quote": "You may not be an employee of AWS or its affiliates.",
+        },
+    ]
+    q = "What are the ABW eligibility requirements?"
+    ok, why = summary_covers_question(
+        q,
+        "Applicants should be preparing for a career in technology.",
+        claims,
+    )
+    assert not ok
+    omitted = omitted_claim_texts(q, "Applicants should be preparing for a career in technology.", claims)
+    assert any("21" in o for o in omitted)
+    assert any("employee" in o.lower() for o in omitted)
+
+
+def test_eligibility_missing_non_age_constraint_is_omitted():
+    claims = [
+        {
+            "text": "you are at least 21 years of age; B.",
+            "quote": "you are at least 21 years of age; B.",
+        },
+        {
+            "text": "You may not be an employee of AWS or its affiliates.",
+            "quote": "You may not be an employee of AWS or its affiliates.",
+        },
+    ]
+    q = "What are the ABW eligibility requirements?"
+    summary = "Applicants must be at least 21 years of age."
+    ok, why = summary_covers_question(q, summary, claims)
+    assert not ok
+    omitted = omitted_claim_texts(q, summary, claims)
+    assert any("employee" in o.lower() for o in omitted)
+
+
+def test_student_apply_does_not_require_barriers_or_meta_terms():
+    claims = [
+        {
+            "text": "university students preparing for a role in tech",
+            "quote": "university students preparing for a role in tech",
+        },
+        {
+            "text": "you are at least 21 years of age; B.",
+            "quote": "you are at least 21 years of age; B.",
+        },
+        {
+            "text": "you have faced unique barriers or disadvantages while pursuing opportunities",
+            "quote": "you have faced unique barriers or disadvantages while pursuing opportunities",
+        },
+        {
+            "text": "For full eligibility details, please review the Terms and Conditions.",
+            "quote": "For full eligibility details, please review the Terms and Conditions.",
+        },
+    ]
+    q = "Can students apply for the All Builders Welcome Grant?"
+    summary = (
+        "Students can apply if they are preparing for a career in technology. "
+        "Applicants must be at least 21 years of age."
+    )
+    scoped = relevant_verified_claims(q, claims)
+    blobs = " ".join((c.get("text") or "") for c in scoped).lower()
+    assert "barriers" not in blobs
+    assert "please review the terms" not in blobs
+    ok, why = summary_covers_question(q, summary, claims)
+    assert ok, why
+
+
+def test_scoped_airfare_question_still_ignores_hotel_claim():
+    claims = [
+        {
+            "text": "The grant covers a roundtrip flight.",
+            "quote": "Roundtrip flight between an airport near the event.",
+        },
+        {
+            "text": "The grant covers hotel accommodations.",
+            "quote": "Hotel accommodations in Event Location during the Event.",
+        },
+    ]
+    ok, why = summary_covers_question(
+        "Does the All Builders Welcome Grant pay for airfare?",
+        "Yes, the grant covers a roundtrip flight to the event location.",
+        claims,
+    )
+    assert ok, why

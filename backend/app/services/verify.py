@@ -157,14 +157,32 @@ _SYNONYM = {
     "november": ["nov"],
     "dec": ["december"],
     "december": ["dec"],
-    "student": ["students"],
-    "students": ["student"],
+    "student": ["students", "undergrad", "undergraduate"],
+    "students": ["student", "undergrad", "undergraduate"],
+    "undergrad": ["student", "students", "undergraduate", "university"],
+    "undergraduate": ["student", "students", "undergrad", "university"],
+    "undergrads": ["student", "students", "undergrad", "university"],
+    "tech": ["technology"],
+    "technology": ["tech"],
+    "qualify": ["eligible", "eligibility"],
+    "eligible": ["eligibility", "qualify"],
+    "eligibility": ["eligible", "qualify"],
+    "reapply": ["reapplication", "subsequent"],
+    "subsequent": ["reapply"],
 }
 
 # Claim tokens that must appear in the quote even if they were also in the question.
 _FACTISH = {
     "hotel", "lodging", "accommodations", "flight", "roundtrip", "airfare",
     "student", "students", "suite", "deadline", "eligible", "eligibility",
+    "pass", "conference", "night", "miles", "cannot",
+}
+
+# Summary question-echo leak check: inventable benefits / actors, not framing words
+# like eligibility that questions use while quotes state the criteria without that noun.
+_SUMMARY_FACTISH = {
+    "hotel", "lodging", "accommodations", "flight", "roundtrip", "airfare",
+    "student", "students", "suite", "deadline",
     "pass", "conference", "night", "miles", "cannot",
 }
 
@@ -526,9 +544,14 @@ def verify_summary(
     if other or year_miss:
         return False, f"summary states count(s) {sorted(other | year_miss)} not in any verified claim"
     q_per = set().union(*(_periods(q) for q in quotes)) if quotes else set()
+    # Claim quotes may state calendar dates without the word "day"/"year"; question-echoed
+    # period words are framing ("last day", "last year"), not new temporal facts.
+    q_ask_per = _periods(question or "")
+    claim_blob_per = set().union(*(_periods(t) for t in (claim_texts or []))) if claim_texts else set()
+    allowed_per = q_per | claim_blob_per | q_ask_per
     for p in _periods(summary):
         allowed = PERIODS.get(p, [p])
-        if not any(a in q_per for a in allowed):
+        if not any(a in allowed_per for a in allowed):
             return False, f"summary uses period '{p}' not in any verified claim ({sorted(q_per) or 'none'})"
     blob = " ".join(blob_texts).lower()
     s = summary.lower()
@@ -550,7 +573,7 @@ def verify_summary(
                 continue
             if tok not in q_echo:
                 continue
-            if tok not in _FACTISH:
+            if tok not in _SUMMARY_FACTISH:
                 continue
             if tok in blob_toks or any(e in blob_toks for e in _SYNONYM.get(tok, [])):
                 continue
@@ -573,43 +596,173 @@ def _focus_tokens(text: str) -> set[str]:
     return out
 
 
+# Tokens too weak to mark a claim "covered" by themselves (shared career/tech prose).
+_COVER_WEAK = {
+    "technology", "tech", "career", "preparing", "journey", "beginning", "role",
+    "select", "limited", "number", "awarded", "details", "review", "conditions",
+    "terms", "full", "please", "named", "among", "criteria", "builders", "welcome",
+    "attendance", "person", "cost", "covers", "cover", "inperson",
+}
+
+_META_CLAIM = re.compile(
+    r"(?i)(for full eligibility details|please review the terms|"
+    r"limitation of liability|terms and conditions)"
+)
+
+# High-signal facts that, when present in a claim, must be represented to cover it.
+_COVER_SIGNAL = _FACTISH | {
+    "21", "employee", "affiliates", "previously", "reapply", "subsequent",
+    "cohort", "cohorts", "prohibited", "restricted", "illegal", "barriers",
+    "disadvantages", "university", "minutes", "additional", "properties",
+    "venues", "november", "received", "deadline", "asl", "accessibility",
+    "roundtrip", "accommodations",
+}
+
+
+def _claim_blob(c: dict) -> str:
+    return f"{c.get('text') or ''} {c.get('quote') or ''}"
+
+
+def _is_meta_claim(c: dict) -> bool:
+    return bool(_META_CLAIM.search(_claim_blob(c)))
+
+
+def _question_is_studentish(question: str) -> bool:
+    q = set(tokenize(question or ""))
+    return bool(
+        q
+        & {
+            "student",
+            "students",
+            "undergrad",
+            "undergrads",
+            "undergraduate",
+            "college",
+            "eligible",
+            "eligibility",
+            "qualify",
+            "qualifies",
+            "requirements",
+        }
+    )
+
+
+def _claim_coverage_need(
+    focus: set[str],
+    boilerplate: set[str],
+    question: str | None = None,
+) -> set[str]:
+    """Distinctive facts a summary must show to cover one relevant claim."""
+    ql = (question or "").lower()
+    requirementsish = any(k in ql for k in ("eligib", "requirement", "criteria", "who can", "who is"))
+    studentish = _question_is_studentish(question or "")
+    # Apply/qualify: any student-bearing claim is covered by student/university in the summary.
+    # Do not demand marketing leftovers (limited/awarded/select/role) after boilerplate removal.
+    if studentish and not requirementsish:
+        student_sig = focus & {"student", "students", "university"}
+        if student_sig:
+            return student_sig
+    signal = (focus & _COVER_SIGNAL) - boilerplate
+    if signal:
+        return signal
+    need = focus - boilerplate - _COVER_WEAK
+    return need
+
+
 def relevant_verified_claims(question: str, claims: list[dict]) -> list[dict]:
     """Claims whose facts the question is asking about.
 
     A broad coverage question keeps every verified claim. A narrowed question
     (airfare only, deadline only) keeps claims that overlap the question so a
-    flight-only ask does not require hotel.
+    flight-only ask does not require hotel. Meta "see Terms" lines are never
+    required in the primary summary. Student/eligibility asks always keep age-21
+    criteria claims when present. Apply/qualify paraphrases do not require
+    barriers or marketing cost claims unless those claims also carry student facts.
     """
     qf = _focus_tokens(question)
+    studentish = _question_is_studentish(question)
+    ql = (question or "").lower()
+    requirementsish = any(k in ql for k in ("eligib", "requirement", "criteria", "who can", "who is"))
     scored: list[tuple[dict, bool]] = []
     for c in claims or []:
-        cf = _focus_tokens((c.get("text") or "") + " " + (c.get("quote") or ""))
-        scored.append((c, bool(qf & cf)))
+        if _is_meta_claim(c):
+            continue
+        blob = _claim_blob(c)
+        cf = _focus_tokens(blob)
+        ctoks = set(tokenize(blob))
+        # Apply/qualify: skip barriers / pure cost marketing unless student-bearing.
+        if studentish and not requirementsish:
+            if re.search(r"(?i)\b(barriers|disadvantages)\b", blob):
+                continue
+            if re.search(r"(?i)\bcovers the cost\b", blob) and not (
+                ctoks & {"student", "students", "university"}
+            ):
+                continue
+        # Eligibility/requirements: skip off-slot salvage (hotel under-21, cert voucher, deferral).
+        if requirementsish:
+            if re.search(
+                r"(?i)\b(exam voucher|deferral|campus hotel|checking in with someone who is 21)\b",
+                blob,
+            ):
+                continue
+            if re.search(r"(?i)\bforfeit the grant\b", blob):
+                continue
+        hit = bool(qf & cf)
+        if studentish and "21" in ctoks:
+            hit = True
+        if studentish and ctoks & {"student", "students", "university"}:
+            hit = True
+        # Broad eligibility/requirements asks: keep official criteria claims even when
+        # they do not lexically overlap "eligibility"/"requirements".
+        if requirementsish and (cf & _COVER_SIGNAL or "21" in ctoks):
+            hit = True
+        scored.append((c, hit))
     named = [c for c, hit in scored if hit]
     if qf and named:
+        return named
+    if studentish and named:
         return named
     return [c for c, _ in scored]
 
 
 def omitted_claim_texts(question: str, summary: str, claims: list[dict]) -> list[str]:
+    """Return texts of relevant claims whose distinctive signal facts are absent from summary.
+
+    Shared weak tokens (tech/career/preparing) alone do not cover a claim. Signal
+    facts (age 21, student, employee exclusion, hotel, reapply, …) must appear when
+    present on the claim. Boilerplate shared by every scoped claim is ignored.
+    """
     scoped = relevant_verified_claims(question, claims)
     if not scoped:
         return []
+    # Focus the claim *text* (not the evidence quote). Fat Bedrock quotes can contain
+    # venue lists and other neighbors that must not become mandatory summary facts.
     foci = [_focus_tokens(c.get("text") or "") for c in scoped]
-    boilerplate = set.intersection(*foci) if foci else set()
+    boilerplate = set.intersection(*foci) if len(foci) > 1 else set()
     s_all = _focus_tokens(summary)
+    # Digits like 21 are often stripped by _focus_tokens (len < 4); include raw tokens.
+    s_toks = set(tokenize(summary or "")) | s_all
     omitted = []
     for c, focus in zip(scoped, foci):
-        need = focus - boilerplate
+        need = _claim_coverage_need(focus, boilerplate, question=question)
+        # Age digit lives outside _focus_tokens; treat explicitly when present in text/quote.
+        if "21" in set(tokenize(_claim_blob(c))):
+            need = set(need) | {"21"}
         if not need:
             continue
-        if not (need & s_all):
-            omitted.append((c.get("text") or "")[:160])
+        hit = {
+            t
+            for t in need
+            if t in s_toks or any(e in s_toks for e in _SYNONYM.get(t, []))
+        }
+        if hit:
+            continue
+        omitted.append((c.get("text") or "")[:160])
     return omitted
 
 
 def summary_covers_question(question: str, summary: str, claims: list[dict]) -> tuple[bool, str]:
-    """Each in-scope verified claim must contribute at least one distinctive fact."""
+    """Each in-scope verified claim must contribute at least one distinctive signal fact."""
     omitted = omitted_claim_texts(question, summary, claims)
     if omitted:
         return False, "summary omits verified facts that answer the question"

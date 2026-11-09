@@ -38,3 +38,13 @@ def test_natural_grant_paraphrases_are_supported():
 def test_pizza_is_not_supported_by_grant_terms_hits():
     hits = [_Hit(TERMS_SNIPPET)]
     assert not _lexical_support("What's the best pizza topping?", hits)
+
+
+def test_undergrad_qualify_paraphrase_is_supported(retriever):
+    from app.services.ask import _lexical_support, _top_up_hits
+
+    q = "Do undergrads qualify for All Builders Welcome?"
+    hits = retriever.retrieve(q, event_year=2026, include_alumni=True, k=8)
+    hits = _top_up_hits(retriever, q, hits, 2026, True)
+    assert hits
+    assert _lexical_support(q, hits)
