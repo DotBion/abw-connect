@@ -48,6 +48,11 @@ _STUDENT_ISH = {
     "student", "students", "undergrad", "undergrads", "undergraduate", "college",
 }
 _ELIG_ISH = {"eligible", "eligibility", "qualify", "qualifies", "requirements"}
+_ROOM_ISH = {"suite", "suites", "room", "rooms"}
+_ROOM_MODIFIERS = _ROOM_ISH | {
+    "pick", "choose", "select", "instead", "standard", "upgrade", "upgrades", "type", "types",
+    "own", "grantee", "grantees", "get", "book", "single", "double", "private", "share", "sharing",
+}
 _QUESTION_UNIT = re.compile(
     r"(?i)^\s*(can i|what |when |where |who |why |how |do i|does |are you|is there|will there).{0,120}\?\s*$"
     r"|\?\s*$"
@@ -74,9 +79,12 @@ from .verify import (
     expand_to_containing_line,
     locate,
     omitted_claim_texts,
+    relevant_verified_claims,
     summary_covers_question,
+    travel_minute_values,
     verify,
     verify_summary,
+    verify_unspecified_summary,
 )
 
 OUTCOME_LABEL = {
@@ -180,6 +188,13 @@ def _lexical_support(question: str, hits) -> bool:
         distinctive = [t for t in distinctive if t not in paraphrase]
         if not distinctive:
             return bool(found & {"student", "students", "university", "eligible", "21", "career"})
+    # Room-type asks ("pick a suite instead of a standard room"): the documents may not
+    # name the room type at all, and that is exactly what the LLM must be able to say.
+    # Support is the lodging evidence, not the room-type wording (live stress_22 no_support).
+    if qset & _ROOM_ISH:
+        distinctive = [t for t in distinctive if t not in _ROOM_MODIFIERS]
+        if not distinctive:
+            return bool(found & {"hotel", "hotels", "accommodations", "lodging"})
     if distinctive:
         hit = sum(1 for t in distinctive if present(t))
         return hit / len(distinctive) >= 0.34
@@ -333,7 +348,13 @@ def _timeout_error(gen_error: str | None) -> bool:
 _ATOMIC_ITEM = re.compile(
     r"(?m)^[ \t]*((?:[\-•*]|[A-I]\.|\d+\.)[ \t]+\S[^\n]*)"
 )
-_ATOMIC_INLINE = re.compile(r"(?:[\-•*]|[A-I]\.)\s+\S[^;\n]*")
+# Inline list items in flattened Bedrock chunks ("...; and - Hotel accommodations in Event
+# Location during the Event. You must follow ..."): an item ends at `;`, a newline, or a
+# sentence end (". " + capital). Running to the next `;` swallowed the rest of the chunk
+# (>400 chars) and dropped the hotel bullet (live d55b08d grant_13 / stress_00).
+_ATOMIC_INLINE = re.compile(
+    r"(?:[\-•*]|[A-I]\.)\s+\S(?:[^;\n.]|\.(?=\S)|\.(?=\s+[a-z0-9(]))*(?:\.(?=\s|$))?"
+)
 
 
 def _atomic_units(text: str) -> list[str]:
@@ -353,7 +374,12 @@ def _atomic_units(text: str) -> list[str]:
     for p in items:
         p = p.strip().rstrip(";")
         if p.startswith("#"):
-            continue
+            # Bedrock flattens markdown: "### Plan your schedule Sessions run ... allow
+            # 30 to 45 minutes between venues." is one piece. Keep the sentence (still a
+            # verbatim substring) instead of skipping it as a heading (live venue d55b08d).
+            if "\n" in p or not re.search(r"[.!?]$", p):
+                continue
+            p = re.sub(r"^#+\s*", "", p)
         if 20 <= len(p) <= 400 and p not in seen:
             seen.add(p)
             out.append(p)
@@ -501,11 +527,14 @@ def _top_up_hits(retriever, question: str, hits, event_year: int, include_alumni
             extra.extend(["hotel", "accommodations"])
     # Getting-around "properties" is shuttle text, not the agenda buffer sentence (live venue_02).
     # Campus/transit paraphrases similarly drift to accessible-transportation FAQs.
-    if _DURATION_QUESTION.search(question or "") and not (
-        found & {"additional", "30", "45", "minutes"}
+    # F19: trigger on the absence of a *travel-minutes* statement, not on any "minutes"
+    # token (the seat-release "ten minutes prior" FAQ satisfied the old check), and do
+    # not put expected answer numbers into the query.
+    if _DURATION_QUESTION.search(question or "") and not any(
+        travel_minute_values(_hit_text(h)) for h in (hits or [])[:8]
     ):
         extra.extend(
-            ["additional", "time", "travel", "properties", "venues", "30", "45", "minutes"]
+            ["allow", "minutes", "between", "venues", "properties", "travel", "time", "sessions", "schedule"]
         )
     date_gap = False
     a11y_deadline = slot_of(question or "") == "accessibility_request_deadline"
@@ -649,6 +678,25 @@ def _question_want_facts(question: str) -> set[str]:
     return want
 
 
+def _benefit_list_doc(question: str, active: list) -> str | None:
+    """Official doc whose retrieved text names the most benefit slots (>= 2) for a coverage ask."""
+    if not _grant_coverage_intent(question):
+        return None
+    by_doc: dict[str, set[str]] = {}
+    for c in active or []:
+        if c.get("source_type") != "official":
+            continue
+        doc = canonical_doc_id(c.get("doc_id") or "")
+        units = [u for u in _atomic_units(c.get("text") or "") if _is_program_benefit_unit(u)]
+        for u in units:
+            by_doc.setdefault(doc, set()).update(_slots_from_found(set(tokenize(u))))
+    best, best_n = None, 1
+    for doc, slots in by_doc.items():
+        if len(slots) > best_n:
+            best, best_n = doc, len(slots)
+    return best
+
+
 def _fill_missing_fact_claims(question: str, claims: list, active: list, retriever) -> list[dict]:
     """Bind short official units for in-scope facts the LLM/list-walk missed (live grant_02/14)."""
     want = _question_want_facts(question)
@@ -660,11 +708,24 @@ def _fill_missing_fact_claims(question: str, claims: list, active: list, retriev
         have |= set(tokenize((c.get("text") or "") + " " + (c.get("quote") or "")))
         have_quotes.add((c.get("quote") or "").strip())
     missing = {t for t in want if t not in have}
+    # F19: for coverage asks, a benefit slot counts as present only when a claim from the
+    # official document that lists the benefits states it. "re:Play pass" or "hotel
+    # confirmation email" claims from other FAQs no longer hide a missing list item.
+    benefit_doc = _benefit_list_doc(question, active)
+    if benefit_doc:
+        doc_have: set[str] = set()
+        for c in claims or []:
+            if canonical_doc_id((c.get("citation") or {}).get("doc_id") or "") == benefit_doc:
+                doc_have |= set(tokenize((c.get("text") or "") + " " + (c.get("quote") or "")))
+        slot_tokens = {"pass", "flight", "roundtrip", "hotel"} & want
+        missing |= {t for t in slot_tokens if t not in doc_have}
     if not missing:
         return []
     extra: list[dict] = []
     for pi, c in enumerate(active or []):
         if c.get("source_type") != "official":
+            continue
+        if benefit_doc and canonical_doc_id(c.get("doc_id") or "") != benefit_doc and not (missing - {"pass", "flight", "roundtrip", "hotel"}):
             continue
         page = evidence_page(c, active, retriever)
         seen_pieces: set[str] = set()
@@ -688,6 +749,29 @@ def _fill_missing_fact_claims(question: str, claims: list, active: list, retriev
             have_quotes.add(piece)
             missing -= hit
             if not missing or len(extra) >= 6:
+                return extra
+    return extra
+
+
+def _duration_evidence_claims(question: str, claims: list, active: list, retriever) -> list[dict]:
+    """Venue travel-time asks: bind official units that state travel minutes between
+    venues when no verified claim carries them yet (live stress_16/17/26 bound
+    accessible-transport or seat-release text instead). Verification still decides."""
+    if not _is_duration_question(question):
+        return []
+    if _claim_travel_minutes(claims)[0]:
+        return []
+    have = {(c.get("quote") or "").strip() for c in claims or []}
+    extra: list[dict] = []
+    for pi, c in enumerate(active or []):
+        if c.get("source_type") != "official":
+            continue
+        for piece in _atomic_units(c.get("text") or ""):
+            if piece in have or not travel_minute_values(piece):
+                continue
+            extra.append(dict(text=piece, source=f"P{pi + 1}.U0", quote=piece, added_by="travel_minutes"))
+            have.add(piece)
+            if len(extra) >= 2:
                 return extra
     return extra
 
@@ -940,6 +1024,56 @@ def _age_21_required_missing(question: str, summary: str, claims: list) -> str |
     return "at least 21 years of age"
 
 
+def _is_duration_question(question: str) -> bool:
+    return bool(_DURATION_QUESTION.search(question or ""))
+
+
+def _claim_travel_minutes(claims: list) -> tuple[set[str], list[str]]:
+    vals: set[str] = set()
+    texts: list[str] = []
+    for c in claims or []:
+        v = travel_minute_values(f"{c.get('text') or ''} {c.get('quote') or ''}")
+        if v:
+            vals |= v
+            texts.append((c.get("text") or c.get("quote") or "")[:200])
+    return vals, texts
+
+
+def _travel_minutes_missing(question: str, summary: str, claims: list) -> list[str]:
+    """Venue travel-time asks: when a verified claim states the minutes, the answer must
+    state them too (live d55b08d venue answers said only "allow additional time").
+    Returns the claim texts to include; [] when satisfied or not applicable."""
+    if not _is_duration_question(question):
+        return []
+    vals, texts = _claim_travel_minutes(claims)
+    if not vals:
+        return []
+    have = set(re.findall(r"\d+", summary or ""))
+    if vals & have:
+        return []
+    return texts
+
+
+def _core_gate_missing(question: str, summary: str, claims: list) -> list[str]:
+    """Owner-required facts that no published summary may omit (age 21, in-scope
+    benefits, documented travel minutes). Returns notes for the rewrite prompt."""
+    out: list[str] = []
+    m21 = _age_21_required_missing(question, summary, claims)
+    if m21:
+        out.extend(_claim_texts_with(claims, "21") or [m21])
+    out.extend(_coverage_slots_missing(question, summary, claims))
+    out.extend(_travel_minutes_missing(question, summary, claims))
+    return out
+
+
+def _claim_texts_with(claims: list, token: str) -> list[str]:
+    out = []
+    for c in claims or []:
+        if token in set(tokenize(f"{c.get('text') or ''} {c.get('quote') or ''}")):
+            out.append((c.get("text") or c.get("quote") or "")[:200])
+    return out[:2]
+
+
 def _accept_rewrite(
     cand: str | None,
     question: str,
@@ -997,13 +1131,19 @@ def _accept_rewrite(
     miss21 = _age_21_required_missing(question, cand, claims)
     if miss21:
         dropped.append(dict(text=cand, source="answer", quote="", reason="summary omits age 21 from verified criteria"))
-        return None, [miss21]
+        return None, _claim_texts_with(claims, "21") or [miss21]
     miss_slots = _coverage_slots_missing(question, cand, claims)
     if miss_slots:
         dropped.append(
             dict(text=cand, source="answer", quote="", reason=f"summary omits in-scope benefits {miss_slots}")
         )
         return None, miss_slots
+    miss_min = _travel_minutes_missing(question, cand, claims)
+    if miss_min:
+        dropped.append(
+            dict(text=cand, source="answer", quote="", reason="summary omits the documented travel minutes")
+        )
+        return None, miss_min
     return cand, []
 
 
@@ -1016,11 +1156,11 @@ def _summary_slot_count(question: str, summary: str, claims: list) -> int:
 
 
 def _candidate_quality(question: str, summary: str, claims: list) -> tuple[int, int, int, int]:
-    """Rank rewrite candidates: age-21, benefit slots, question-scope covers, slot count."""
+    """Rank rewrite candidates: age-21, benefit slots + travel minutes, question-scope covers, slot count."""
     if not summary:
         return (0, 0, 0, 0)
     age_ok = 0 if _age_21_required_missing(question, summary, claims) else 1
-    miss = _coverage_slots_missing(question, summary, claims)
+    miss = _coverage_slots_missing(question, summary, claims) + _travel_minutes_missing(question, summary, claims)
     slots_ok = 0 if miss else 1
     covers_ok = 1 if summary_covers_question(question, summary, claims)[0] else 0
     n = _summary_slot_count(question, summary, claims)
@@ -1035,31 +1175,66 @@ def _rewrite_from_verified_claims(
     gen_error,
     conflict_ctx: dict | None = None,
 ) -> str | None:
-    """Bounded LLM rewrite from the question plus verified claim text and quotes."""
+    """Bounded LLM rewrite from the question plus verified claim text and quotes.
+
+    Attempts 1-2: answer from the verified claims (attempt 2 is told what attempt 1
+    omitted). Attempt 3 (F19 coverage repair): when every draft was hard-rejected for
+    omitting verified facts, the LLM gets the missing claim texts (listed first, never
+    hidden by the row cap) plus its rejected draft. Attempt 4 (final): the closest
+    rejected draft (fewest omissions, invention-free) and exactly what it omitted; the
+    LLM writes any caveat itself. Every candidate still passes `_accept_rewrite`
+    (invention, full question coverage, age 21, in-scope benefits, travel minutes).
+    Nothing that fails coverage is returned; the caller refuses instead.
+    """
     writer = getattr(gen, "short_answer", None)
     if not callable(writer) or _timeout_error(gen_error):
         return None
     best = None
     best_q = (-1, -1, -1, -1)
     omitted = None
-    for _ in (1, 2):
+    last_rejected = None
+    closest = None  # (n_omitted, draft, omitted) among invention-free coverage rejects
+
+    def _call(**kw):
         try:
+            return writer(question, claims, **kw)
+        except TypeError:
+            kw.pop("must_include", None)
+            kw.pop("previous", None)
+            kw.pop("final", None)
             try:
-                cand = writer(question, claims, omitted=omitted, conflict=bool(conflict_ctx))
+                return writer(question, claims, omitted=kw.get("omitted"), conflict=kw.get("conflict", False))
             except TypeError:
-                cand = writer(question, claims, omitted=omitted)
+                return writer(question, claims, omitted=kw.get("omitted"))
+
+    for attempt in (1, 2, 3, 4):
+        if attempt >= 3:
+            # Coverage repair only after a hard reject that named missing verified facts.
+            if conflict_ctx or not omitted:
+                break
+            if attempt == 3:
+                kw = dict(omitted=None, conflict=False, must_include=list(omitted), previous=last_rejected)
+            else:
+                if closest is None:
+                    break
+                kw = dict(
+                    omitted=None, conflict=False, must_include=list(closest[2]), previous=closest[1], final=True
+                )
+        else:
+            kw = dict(omitted=omitted, conflict=bool(conflict_ctx))
+        try:
+            cand = _call(**kw)
         except Exception as e:
             dropped.append(
                 dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
             )
             break
-        accepted, omitted = _accept_rewrite(cand, question, claims, dropped, conflict_ctx=conflict_ctx)
+        accepted, omitted_now = _accept_rewrite(cand, question, claims, dropped, conflict_ctx=conflict_ctx)
         if conflict_ctx:
             if accepted:
                 return accepted
+            omitted = omitted_now
             continue
-        # Only fully accepted candidates are eligible. Unaccepted drafts never become best
-        # (fixes empty student answers when a later age-21 draft existed but count tied at 0).
         if accepted:
             q = _candidate_quality(question, accepted, claims)
             if q > best_q:
@@ -1067,22 +1242,69 @@ def _rewrite_from_verified_claims(
             if q[0] and q[1] and q[2]:
                 return accepted
             continue
-        if omitted:
-            # Hard-rejected; omitted facts feed the next bounded rewrite prompt only.
+        if cand and omitted_now:
+            last_rejected = cand
+            # Closest draft for the final repair prompt only (never published as-is).
+            if verify_summary(
+                cand, [cl["quote"] for cl in claims], [cl["text"] for cl in claims], question=question
+            )[0] and not llm_answer_is_dump(cand):
+                miss = list(dict.fromkeys(
+                    [*omitted_claim_texts(question, cand, claims), *_core_gate_missing(question, cand, claims)]
+                ))
+                if miss and (closest is None or len(miss) < closest[0]):
+                    closest = (len(miss), cand, miss)
+            # Union keeps facts named by every rejection (age 21 + student criterion).
+            omitted = list(dict.fromkeys([*(omitted or []), *omitted_now]))
             continue
-        break
+        if not omitted_now:
+            # Invention/dump reject: the next attempt starts clean.
+            continue
     if conflict_ctx:
         return None
     cand = best
     if not cand:
         return None
-    if _age_21_required_missing(question, cand, claims):
-        return None
-    if _coverage_slots_missing(question, cand, claims):
+    if _core_gate_missing(question, cand, claims):
         return None
     if not summary_covers_question(question, cand, claims)[0]:
         return None
     return cand
+
+
+def _unspecified_llm_answer(gen, question: str, claims: list, dropped: list, gen_error, first: str | None):
+    """LLM-written 'documents don't specify' answer, validated by verify_unspecified_summary."""
+    cands = []
+    if first and not llm_answer_is_dump(first):
+        cands.append(first)
+    tried = 0
+    writer = getattr(gen, "short_answer", None)
+    for cand in cands:
+        ok, why = verify_unspecified_summary(cand, claims, question)
+        if ok:
+            return cand
+        dropped.append(dict(text=cand, source="answer", quote="", reason=why))
+    if not callable(writer) or _timeout_error(gen_error):
+        return None
+    detail = "the specific room-type detail the question asks about"
+    while tried < 2:
+        tried += 1
+        try:
+            try:
+                cand = writer(question, claims, unspecified=detail)
+            except TypeError:
+                cand = writer(question, claims)
+        except Exception as e:
+            dropped.append(
+                dict(text="", source="answer", quote="", reason=f"short_answer: {type(e).__name__}: {str(e)[:160]}")
+            )
+            return None
+        if not cand or llm_answer_is_dump(cand):
+            continue
+        ok, why = verify_unspecified_summary(cand, claims, question)
+        if ok:
+            return cand
+        dropped.append(dict(text=cand, source="answer", quote="", reason=why))
+    return None
 
 
 def _log_unanswered(store: Store, question: str, reason: str, event_year: int, conversation_id=None):
@@ -1234,6 +1456,12 @@ def ask(
             primary_ids = {c["id"] for c in (official[:3] or chunks[:2])}
             for h in chunks:
                 h["primary"] = h.get("id") in primary_ids
+    if _is_duration_question(question) and not any(travel_minute_values(_hit_text(h)) for h in chunks):
+        have_ids = {h.get("id") for h in chunks}
+        for h in hits:
+            if h.get("id") not in have_ids and h.get("source_type") == "official" and travel_minute_values(_hit_text(h)):
+                chunks.insert(0, h)
+                break
     res = resolve(chunks, topic, question=question)
     active = [c for c in chunks if c["id"] not in res["suppressed"]]
     # Official text that was suppressed only because of alumni never stays suppressed that way
@@ -1295,6 +1523,16 @@ def ask(
     date_fill = _conflict_date_snippets(res, active, retriever, claims)
     if date_fill:
         more, more_dropped = _collect_verified(date_fill, active, retriever, question=question)
+        dropped.extend(more_dropped)
+        seen_q = {(c.get("quote") or "").strip() for c in claims}
+        for c in more:
+            q = (c.get("quote") or "").strip()
+            if q and q not in seen_q:
+                claims.append(c)
+                seen_q.add(q)
+    travel = _duration_evidence_claims(question, claims, active, retriever)
+    if travel:
+        more, more_dropped = _collect_verified(travel, active, retriever, question=question)
         dropped.extend(more_dropped)
         seen_q = {(c.get("quote") or "").strip() for c in claims}
         for c in more:
@@ -1372,6 +1610,7 @@ def ask(
     conflict_pairs = [p for p in res["pairs"] if p.get("outcome") == "unresolved_contradiction"]
     conflict_ctx = dict(pairs=conflict_pairs, chunks=by_id) if res["outcome"] == "unresolved_contradiction" else None
     conflict_incomplete = False
+    unspecified_answered = False
     if conflict_ctx:
         if conflict_unknown_kind(conflict_pairs):
             if summary:
@@ -1418,6 +1657,12 @@ def ask(
                 summary = _rewrite_from_verified_claims(
                     gen, question, claims, dropped, gen_error, conflict_ctx=conflict_ctx
                 )
+    elif _room_type_unspecified(question, claims):
+        # F19: no verified claim states the asked detail. An LLM answer that says the
+        # documents don't specify it (and asserts no permission/prohibition) is the
+        # correct answer, not a refusal (live hotel_room_01 draft was discarded).
+        summary = _unspecified_llm_answer(gen, question, claims, dropped, gen_error, summary)
+        unspecified_answered = bool(summary)
     else:
         if summary:
             if llm_answer_is_dump(summary):
@@ -1446,6 +1691,12 @@ def ask(
                             dict(text=summary, source="answer", quote="", reason="summary omits age 21 from verified criteria")
                         )
                         summary = None
+                    miss_min = _travel_minutes_missing(question, summary or "", claims) if summary else []
+                    if summary and miss_min:
+                        dropped.append(
+                            dict(text=summary, source="answer", quote="", reason="summary omits the documented travel minutes")
+                        )
+                        summary = None
                     miss_slots = _coverage_slots_missing(question, summary or "", claims) if summary else []
                     if summary and miss_slots:
                         dropped.append(
@@ -1458,7 +1709,9 @@ def ask(
                         )
                         summary = None
         if not summary and claims:
-            summary = _rewrite_from_verified_claims(gen, question, claims, dropped, gen_error)
+            summary = _rewrite_from_verified_claims(
+                gen, question, claims, dropped, gen_error
+            )
 
     notes = []
     for p in res["pairs"]:
@@ -1517,14 +1770,21 @@ def ask(
                 )
             )
 
-    unspecified = _room_type_unspecified(question, claims)
+    unspecified = _room_type_unspecified(question, claims) and not unspecified_answered
     if unspecified:
         if summary:
             dropped.append(
                 dict(text=summary, source="answer", quote="", reason="docs do not specify room type")
             )
         summary = None
-    refused = not claims or unspecified or conflict_incomplete
+    summary_unverified = False
+    if not summary and claims and not unspecified and not conflict_incomplete:
+        if callable(getattr(gen, "short_answer", None)) and not _timeout_error(gen_error):
+            # An LLM was available and no draft survived verification: refuse honestly
+            # rather than publish claims under an empty answer. (Extractive/mock mode and
+            # LLM timeouts keep the earlier behavior: claims without an LLM summary.)
+            summary_unverified = True
+    refused = not claims or unspecified or conflict_incomplete or summary_unverified
     out = dict(
         base,
         claims=claims,
@@ -1557,6 +1817,8 @@ def ask(
     if refused:
         if unspecified:
             why = "unspecified"
+        elif summary_unverified:
+            why = "no_verified_claim"
         elif conflict_incomplete:
             why = "conflict_incomplete"
         else:

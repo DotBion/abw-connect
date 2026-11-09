@@ -157,11 +157,18 @@ _SYNONYM = {
     "november": ["nov"],
     "dec": ["december"],
     "december": ["dec"],
-    "student": ["students", "undergrad", "undergraduate"],
-    "students": ["student", "undergrad", "undergraduate"],
+    "student": ["students", "undergrad", "undergraduate", "undergraduates", "college"],
+    "students": ["student", "undergrad", "undergraduate", "undergraduates", "college"],
+    "university": ["college", "student", "students"],
+    "college": ["university", "student", "students"],
     "undergrad": ["student", "students", "undergraduate", "university"],
     "undergraduate": ["student", "students", "undergrad", "university"],
     "undergrads": ["student", "students", "undergrad", "university"],
+    "undergraduates": ["student", "students", "undergrad", "university"],
+    # Same fact: "not an employee ... of AWS or its affiliates" vs "not affiliated with AWS".
+    "affiliates": ["affiliated", "affiliate"],
+    "affiliate": ["affiliated", "affiliates"],
+    "affiliated": ["affiliates", "affiliate"],
     "tech": ["technology"],
     "technology": ["tech"],
     "qualify": ["eligible", "eligibility"],
@@ -533,6 +540,10 @@ def verify_summary(
         return False, "no verified claims to support the summary"
     q_nums = set().union(*(_numbers(q) for q in quotes)) if quotes else set()
     blob_texts = [*(quotes or []), *(claim_texts or [])]
+    if not allow_uncertainty_negation:
+        hit = _unspecified_contradiction(summary, blob_texts)
+        if hit:
+            return False, f"summary says the documents don't specify {hit!r}, but a verified claim states it"
     have_years = set().union(*(_years(t) for t in blob_texts)) if blob_texts else set()
     missing = _numbers(summary) - q_nums
     if allow_uncertainty_negation:
@@ -669,6 +680,26 @@ def _claim_coverage_need(
     return need
 
 
+_STUDENT_FACT_TOKS = {"student", "students", "university", "undergraduate", "undergraduates", "college"}
+_STUDENT_Q_TOKS = _STUDENT_FACT_TOKS | {"undergrad", "undergrads"}
+_NOT_CRITERIA = re.compile(
+    r"(?i)\b(reimburse\w*|forfeit the grant|leave the Program|further benefits|reappl\w*)\b"
+)
+
+
+# Documented restrictions every student answer must show alongside the student
+# criterion and age 21 (when they are among the verified claims): the applicant's own
+# AWS employee/affiliation exclusion (Terms E) and the previously-accepted exclusion (D).
+_STUDENT_RESTRICTIONS = re.compile(
+    r"(?i)\byou are not an employee\b|\bnot (?:be )?(?:an? )?(?:AWS )?(?:employee|affiliated)\b"
+    r"|\bpreviously accepted\b"
+)
+
+
+def _question_names_students(question: str) -> bool:
+    return bool(set(tokenize(question or "")) & _STUDENT_Q_TOKS)
+
+
 def relevant_verified_claims(question: str, claims: list[dict]) -> list[dict]:
     """Claims whose facts the question is asking about.
 
@@ -683,9 +714,27 @@ def relevant_verified_claims(question: str, claims: list[dict]) -> list[dict]:
     studentish = _question_is_studentish(question)
     ql = (question or "").lower()
     requirementsish = any(k in ql for k in ("eligib", "requirement", "criteria", "who can", "who is"))
+    # F19: a question that names a student group ("college students", "undergrads",
+    # "university students ... eligible") asks about student eligibility. Its required
+    # facts are the student criterion, the age floor, and the documented restrictions
+    # (own AWS employee/affiliation exclusion, previously-accepted exclusion), not every
+    # Terms clause that shares a word with the question (reapply, reimbursement, forfeit).
+    student_scope = _question_names_students(question)
     scored: list[tuple[dict, bool]] = []
     for c in claims or []:
         if _is_meta_claim(c):
+            continue
+        blob0 = _claim_blob(c)
+        if student_scope:
+            ctoks0 = set(tokenize(blob0))
+            scored.append((
+                c,
+                bool(ctoks0 & _STUDENT_FACT_TOKS) or "21" in ctoks0 or bool(_STUDENT_RESTRICTIONS.search(blob0)),
+            ))
+            continue
+        # Post-award conduct clauses are not eligibility criteria even when they say "eligible".
+        # ...unless the question itself asks about them ("who is eligible to reapply?").
+        if requirementsish and _NOT_CRITERIA.search(blob0) and not _NOT_CRITERIA.search(ql):
             continue
         blob = _claim_blob(c)
         cf = _focus_tokens(blob)
@@ -767,3 +816,111 @@ def summary_covers_question(question: str, summary: str, claims: list[dict]) -> 
     if omitted:
         return False, "summary omits verified facts that answer the question"
     return True, "ok"
+
+
+# --- F19: "the documents don't specify X" answers -----------------------------------
+
+# The marker clause ends at ".", ";", or a contrast/continuation clause
+# (", but you can choose a suite" must stay visible to the permission check).
+_UNSPEC_TAIL = r"(?:(?!,?\s+(?:but|however|yet|though|although|so)\b|,\s*and\b)[^.;])*"
+_UNSPEC_MARKER = re.compile(
+    r"(?i)\b(?:(?:does|do|did)\s*n[o']?t|doesn['’]t|don['’]t)\s+"
+    r"(?:specify|say|state|mention|indicate|address|include information on|cover whether)\b" + _UNSPEC_TAIL
+    + r"|\bnot\s+(?:specified|stated|mentioned|addressed)\b" + _UNSPEC_TAIL
+    + r"|\bno\s+(?:information|details|mention)\s+(?:about|on|of|regarding)\b" + _UNSPEC_TAIL
+)
+_PERMISSION_CLAIM = re.compile(
+    r"(?i)\b(?:you|grantees?|participants?|recipients?|attendees?|students?|everyone)\s+"
+    r"(?:can|may|could|will|would|are allowed to|are able to|are free to|get to|are permitted to|are entitled to)\s+"
+    r"(?:also\s+)?(?:choose|select|pick|request|upgrade|book|reserve|get|have|receive|stay)\b"
+    # "the grant allows / lets / permits / entitles / covers upgrades ..."
+    r"|\b(?:grant|program|programme|abw|aws|it|this|policy|terms|hotel|benefit)s?\s+"
+    r"(?:also\s+)?(?:allows?|lets|permits?|enables?|entitles?|includes? (?:a|your) choice|offers? (?:a|your) choice|gives? you (?:a|the) choice)\b"
+    r"|\b(?:is|are)\s+(?:allowed|permitted|available|eligible)\b"
+    r"|\byour (?:choice|pick) of\b|\bup to you\b|\bat your discretion\b"
+    r"|\b(?:can|may) be (?:chosen|selected|upgraded|requested|picked)\b"
+)
+
+
+_UNSPEC_FRAMING = {
+    "specify", "specified", "specifies", "documents", "document", "state", "states", "stated",
+    "mention", "mentioned", "mentions", "information", "details", "detail", "terms", "conditions",
+    "whether", "grant", "grants", "program", "event", "provide", "provided", "provides", "apply",
+    "applies", "cover", "covers", "covered", "include", "includes", "indicate", "address", "say", "says",
+}
+
+
+def _unspecified_contradiction(summary: str, blob_texts: list[str]) -> str | None:
+    """F19: "Age requirements are not specified for students" while a verified claim says
+    "you are at least 21 years of age". A clause claiming the documents are silent must not
+    name a fact the verified claims state. Returns the shared fact token, or None."""
+    claim_toks: set[str] = set()
+    for t in blob_texts or []:
+        claim_toks |= _focus_tokens(t)
+    for sent in re.split(r"(?<=[.!?])\s+", summary or ""):
+        for clause in re.split(r"[,;]|\b(?:but|however|although|though)\b", sent, flags=re.I):
+            if not _UNSPEC_MARKER.search(clause):
+                continue
+            shared = (_focus_tokens(clause) - _UNSPEC_FRAMING) & claim_toks
+            if shared:
+                return sorted(shared)[0]
+    return None
+
+
+def verify_unspecified_summary(
+    summary: str,
+    claims: list[dict],
+    question: str | None = None,
+) -> tuple[bool, str]:
+    """Accept an LLM answer that says the documents don't specify the asked detail.
+
+    Used only when the caller has established that no verified claim states the
+    asked detail (e.g. room type). The answer must (1) carry an explicit
+    "documents don't specify" statement, (2) not assert a permission or a
+    prohibition outside that statement, and (3) pass `verify_summary` for every
+    other fact it states (numbers, benefits, periods, question-echo leaks).
+    """
+    s = (summary or "").strip()
+    if not s:
+        return False, "empty summary"
+    if not _UNSPEC_MARKER.search(s):
+        return False, "unspecified answer lacks a 'documents don't specify' statement"
+    rest = _UNSPEC_MARKER.sub(" ", s)
+    if _PERMISSION_CLAIM.search(rest):
+        return False, "unspecified answer asserts a permission not in any verified claim"
+    if _has_negation(rest) and not any(
+        _has_negation(f"{c.get('text') or ''} {c.get('quote') or ''}") for c in claims or []
+    ):
+        return False, "unspecified answer asserts a prohibition not in any verified claim"
+    ok, why = verify_summary(
+        rest,
+        [c.get("quote") or "" for c in claims or []],
+        [c.get("text") or "" for c in claims or []],
+        question=None,
+    )
+    if not ok and why != "empty summary":
+        return False, why
+    return True, "ok"
+
+
+# --- F19: venue travel-time minutes ----------------------------------------------------
+
+_TRAVEL_MINUTES = re.compile(
+    r"(?i)\b(\d+)\s*(?:(?:to|-|–|or)\s*(\d+)\s*)?minutes?\b"
+)
+_TRAVEL_CONTEXT = re.compile(r"(?i)\b(venues?|propert(?:y|ies)|between|campus|walk\w*|travel\w*)\b")
+_SEAT_CONTEXT = re.compile(r"(?i)\b(prior to the session|session start|seat|room at least)\b")
+
+
+def travel_minute_values(text: str) -> set[str]:
+    """Minute values stated for travel between venues (not seat-release or session length)."""
+    t = text or ""
+    out: set[str] = set()
+    for sent in re.split(r"(?<=[.!?;])\s+", t):
+        if not _TRAVEL_CONTEXT.search(sent) or _SEAT_CONTEXT.search(sent):
+            continue
+        for m in _TRAVEL_MINUTES.finditer(sent):
+            out.add(m.group(1))
+            if m.group(2):
+                out.add(m.group(2))
+    return out

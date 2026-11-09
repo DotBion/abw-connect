@@ -7,6 +7,7 @@ from app.services.chat import chat
 from app.services.generator import BedrockGenerator
 from app.services.present import is_canned_conflict_lead
 from app.services.store import MemoryStore
+from tests.integration.live_replay import repair_answer
 
 CONFLICT_PROSE = (
     "Official accessibility pages list two different request-by dates: Nov. 13, 2026 and November 14th. "
@@ -1130,6 +1131,9 @@ class _StudentWrongQuoteNova:
 
     def complete(self, system, user, **k):
         if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            fixed = repair_answer(user)  # F19 coverage-repair prompt (compliant Nova)
+            if fixed:
+                return json.dumps({"answer": fixed})
             if "21" in (user or "") and re.search(r"student", user or "", re.I):
                 return json.dumps(
                     {
@@ -1262,6 +1266,9 @@ class _VenueEmptyNova:
 
     def complete(self, system, user, **k):
         if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            fixed = repair_answer(user)  # F19 coverage-repair prompt (compliant Nova)
+            if fixed:
+                return json.dumps({"answer": fixed})
             m = re.search(r"quote: (.+)", user or "")
             ans = (m.group(1) if m else "Allow additional time for travel between properties.").strip()
             return json.dumps({"answer": ans[:400]})

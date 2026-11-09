@@ -12,6 +12,7 @@ from app.services.ask import ask
 from app.services.generator import BedrockGenerator
 from app.services.present import is_canned_conflict_lead
 from tests.integration.test_pipeline import PROFILE_GRANTEE_2026
+from tests.integration.live_replay import repair_answer
 
 
 class _StudentOmitsThenIncludesAgeNova:
@@ -24,6 +25,9 @@ class _StudentOmitsThenIncludesAgeNova:
 
     def complete(self, system, user, **k):
         if "Verified claims" in (user or "") or "already source-checked" in (user or ""):
+            fixed = repair_answer(user)  # F19 coverage-repair prompt (compliant Nova)
+            if fixed:
+                return json.dumps({"answer": fixed})
             self.n += 1
             if self.n == 1:
                 return json.dumps(

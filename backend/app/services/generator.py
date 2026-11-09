@@ -193,6 +193,45 @@ def bind_claim_source(cl, chunks: list | None = None) -> dict:
     return out
 
 
+def _escape_inner_quotes(body: str) -> str:
+    """Escape bare `"` inside JSON string values (quotes copied from Terms such as
+    `the Event ("Event Location")`). A quote only closes a string when the next
+    non-space character is JSON structure (`,` `:` `}` `]`) or the end of input."""
+    out: list[str] = []
+    in_str = False
+    esc = False
+    n = len(body)
+    for i, ch in enumerate(body):
+        if not in_str:
+            out.append(ch)
+            if ch == '"':
+                in_str = True
+            continue
+        if esc:
+            out.append(ch)
+            esc = False
+            continue
+        if ch == "\\":
+            out.append(ch)
+            esc = True
+            continue
+        if ch == '"':
+            j = i + 1
+            while j < n and body[j] in " \t\r\n":
+                j += 1
+            if j >= n or body[j] in ",:}]":
+                out.append(ch)
+                in_str = False
+            else:
+                out.append('\\"')
+            continue
+        if ch == "\n":
+            out.append("\\n")
+            continue
+        out.append(ch)
+    return "".join(out)
+
+
 def parse_llm_json(raw: str, truncated: bool = False):
     txt = re.sub(r"^\s*```(?:json)?\s*|\s*```\s*$", "", raw or "", flags=re.S)
     i = txt.find("{")
@@ -207,20 +246,35 @@ def parse_llm_json(raw: str, truncated: bool = False):
             raise ValueError
     except ValueError as e:
         err = e
+        data = None
+        # F19: unescaped quotes inside a copied Terms quote broke the JSON and json_repair
+        # then lost list items (live grant_13 hotel). Escape bare inner quotes first.
         try:
-            import json_repair
+            fixed = _escape_inner_quotes(body[: j + 1] if j >= 0 else body)
+            cand = json.loads(fixed)
+            if isinstance(cand, dict) and isinstance(cand.get("claims"), list):
+                data = cand
+        except ValueError:
+            data = None
+        if data is None:
+            try:
+                import json_repair
 
-            data = json_repair.loads(body)
-        except Exception:
-            raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})") from err
+                data = json_repair.loads(body)
+            except Exception:
+                raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})") from err
         how = "repaired"
         if not isinstance(data, dict) or not isinstance(data.get("claims"), list):
             raise LLMOutputError(f"unrepairable JSON ({type(err).__name__}: {err})")
+        # Keep every claim that still carries text or a quote: a truncated last claim is
+        # passed to the verifier (which drops it with a reason if its quote cannot be
+        # located) instead of being silently discarded here. Only a claim with neither
+        # text nor quote is unusable.
         last = data["claims"][-1] if data["claims"] else None
         incomplete_last = isinstance(last, dict) and not (
-            (last.get("text") or last.get("quote")) and (last.get("source") or last.get("quote"))
+            str(last.get("text") or "").strip() or str(last.get("quote") or "").strip()
         )
-        if (truncated or incomplete_last) and incomplete_last:
+        if incomplete_last:
             data["claims"] = data["claims"][:-1]
     if not isinstance(data.get("claims"), list):
         raise LLMOutputError("reply has no claims list")
@@ -393,9 +447,28 @@ class BedrockGenerator(Generator):
         timeout_s: float | None = None,
         omitted: list[str] | None = None,
         conflict: bool = False,
+        must_include: list[str] | None = None,
+        previous: str | None = None,
+        unspecified: str | None = None,
+        final: bool = False,
     ) -> str | None:
-        """One extra LLM turn: write a short answer from verified claims (text + quote)."""
+        """One extra LLM turn: write a short answer from verified claims (text + quote).
+
+        `must_include` (F19 coverage repair) lists verified claim texts the previous
+        draft left out; those claims are listed first so the row cap never hides them.
+        `unspecified` names what the verified claims do not state (room type), so the
+        model can say the documents don't specify it instead of inventing a yes/no.
+        `final` marks the last bounded coverage repair: the model keeps what the closest
+        draft got right, adds every listed fact, and writes any caveat itself.
+        """
         rows = []
+        must = [m for m in (must_include or []) if m]
+        if must:
+            def _is_must(c) -> bool:
+                t = (c.get("text") or "") if isinstance(c, dict) else str(c)
+                return any(m[:60] and m[:60] in t for m in must)
+
+            claims = sorted(list(claims or []), key=lambda c: 0 if _is_must(c) else 1)
         for c in claims or []:
             if isinstance(c, str):
                 text, quote = "", c
@@ -407,7 +480,7 @@ class BedrockGenerator(Generator):
         if not question or not rows:
             return None
         lines = []
-        for i, (text, quote) in enumerate(rows[:8], 1):
+        for i, (text, quote) in enumerate(rows[:10], 1):
             lines.append(f"{i}. claim: {text or '(see quote)'}\n   quote: {quote}")
         user = (
             f"Question: {question}\n\n"
@@ -422,6 +495,27 @@ class BedrockGenerator(Generator):
                     "\nYour previous answer dropped verified facts the question asked for: "
                     f"{bits}\nInclude those facts. Still no new facts, no dump.\n"
                 )
+        if must:
+            bits = "\n".join(f"- {m}" for m in must)
+            user += (
+                "\nA previous draft was rejected because it left out these verified facts that "
+                f"answer the question:\n{bits}\n"
+                + (f"Rejected draft: {previous}\n" if previous else "")
+                + "Write a new answer in your own words that states each of those facts briefly. "
+                "Two or three short sentences are fine. Still no new facts, no copied passages.\n"
+            )
+            if final:
+                user += (
+                    "This is the final attempt. Keep every fact the rejected draft stated correctly "
+                    "and add each listed fact. If a listed fact is a condition or limit, say so in your "
+                    "own words (a short caveat is fine). Do not drop any listed fact.\n"
+                )
+        if unspecified:
+            user += (
+                f"\nThe verified claims do not state {unspecified}. Say plainly that the documents "
+                "don't specify it, and give the related verified fact if one answers part of the "
+                "question. Do not say it is allowed or not allowed.\n"
+            )
         if conflict:
             user += (
                 "\nThe verified claims conflict on the value this question asks about. "

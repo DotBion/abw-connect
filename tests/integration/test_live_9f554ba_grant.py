@@ -212,7 +212,14 @@ def test_stress_paraphrases_are_not_no_support(retriever, store):
             generator=BedrockGenerator(client=nova),
         )
         assert a.get("refusal_reason") != "no_support", (q, type(nova).__name__)
+        if isinstance(nova, _MalformedThenEmptyNova) and a.get("refused"):
+            # F19: this fake never writes a verifiable answer (it echoes a quote). The
+            # honest outcome is a no_verified_claim refusal, not claims under an empty
+            # summary (which is what earlier tips returned here).
+            assert a.get("refusal_reason") == "no_verified_claim", (q, a.get("refusal_reason"))
+            continue
         assert a.get("refused") is False, (q, a.get("message"), a.get("dropped"))
+        assert (a.get("summary") or "").strip(), (q, type(nova).__name__, a.get("dropped"))
         joined = _joined(a)
         assert "flight" in joined or "hotel" in joined or "pass" in joined, q
         canned = "The grant covers a full conference pass, roundtrip airfare, and hotel accommodation."

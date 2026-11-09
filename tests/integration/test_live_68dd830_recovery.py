@@ -393,6 +393,11 @@ def test_variant_questions_do_not_hardcode_grant_sentence(retriever, store):
         )
         summary = (a.get("summary") or "").strip()
         assert summary != canned, q
+        if isinstance(nova, _MalformedThenEmptyNova) and a.get("refused"):
+            # F19: an LLM that only echoes a quote cannot produce a verified answer; refuse
+            # honestly instead of returning claims under an empty summary.
+            assert a.get("refusal_reason") == "no_verified_claim", (q, a.get("refusal_reason"))
+            continue
         assert a.get("refused") is False, (q, a.get("message"), a.get("dropped"))
         joined = (summary + " " + " ".join(c.get("quote") or "" for c in a.get("claims") or [])).lower()
         if "travel and lodging" in q.lower():
