@@ -12,6 +12,13 @@ variable "name_prefix" {
     condition     = can(regex("^[a-z][a-z0-9-]{2,30}$", var.name_prefix))
     error_message = "name_prefix must be 3-31 chars: lowercase letters, digits and hyphens, starting with a letter."
   }
+
+  # Guard rail: the hand-built live app owns every name that starts with plain "abw-connect"
+  # (abw-connect-api, abw-connect-lambda-role, ...). A pipeline environment must never reuse it.
+  validation {
+    condition     = var.name_prefix != "abw-connect"
+    error_message = "name_prefix \"abw-connect\" is the hand-built live app's prefix. Use abw-connect-staging or abw-connect-prod. To import the live app on purpose, remove this check in a reviewed change."
+  }
 }
 
 variable "environment" {
@@ -170,4 +177,12 @@ variable "create_amplify" {
   description = "Create the (repository-less) Amplify app and main branch. The frontend zip is deployed outside Terraform (see README)."
   type        = bool
   default     = true
+}
+
+# ---------------------------------------------------------------- IAM
+
+variable "permissions_boundary_name" {
+  description = "Name of an IAM managed policy used as the permissions boundary of the two roles this stack creates (Lambda and Bedrock KB). The CI deploy roles may only create roles with this boundary. Empty means no boundary. The policy is created by bootstrap/github-oidc."
+  type        = string
+  default     = ""
 }

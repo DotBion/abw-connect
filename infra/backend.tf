@@ -1,16 +1,23 @@
-# Remote state (S3) for shared environments.
+# Remote state in S3 with native S3 locking (Terraform >= 1.10, no DynamoDB table).
 #
-# The staging test run used LOCAL state (this block stays commented out) so no extra
-# bucket is needed. For a shared environment, create a dedicated, versioned and
-# encrypted state bucket OUTSIDE this stack, then uncomment and fill in
-# `envs/<env>.backend.hcl` (see README.md). Never put credentials in this file.
+# The block is intentionally empty ("partial configuration"): the bucket and the key are
+# passed at init time so nothing account-specific is committed and every environment
+# gets its own state file:
 #
-# terraform {
-#   backend "s3" {
-#     # bucket       = "<your-state-bucket>"          # from envs/<env>.backend.hcl
-#     # key          = "abw-connect/<env>/terraform.tfstate"
-#     # region       = "us-east-1"
-#     # encrypt      = true
-#     # use_lockfile = true                            # S3-native locking (Terraform >= 1.10)
-#   }
-# }
+#   terraform init \
+#     -backend-config="bucket=<state bucket>" \
+#     -backend-config="key=abw-connect/<env>/terraform.tfstate"
+#
+# Or put the same lines in envs/<env>.backend.hcl (git-ignored, see example.backend.hcl)
+# and run: terraform init -backend-config=envs/<env>.backend.hcl
+#
+# The state bucket is created by bootstrap/state (see README.md). Keys in use:
+#   abw-connect/staging/terraform.tfstate
+#   abw-connect/prod/terraform.tfstate     (a NEW production copy; not the hand-built live app)
+terraform {
+  backend "s3" {
+    region       = "us-east-1"
+    encrypt      = true
+    use_lockfile = true
+  }
+}

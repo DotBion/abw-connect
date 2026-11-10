@@ -11,8 +11,9 @@ data "aws_iam_policy_document" "lambda_assume" {
 }
 
 resource "aws_iam_role" "lambda" {
-  name               = "${var.name_prefix}-lambda-role"
-  assume_role_policy = data.aws_iam_policy_document.lambda_assume.json
+  name                 = "${var.name_prefix}-lambda-role"
+  assume_role_policy   = data.aws_iam_policy_document.lambda_assume.json
+  permissions_boundary = local.permissions_boundary_arn
 }
 
 data "aws_iam_policy_document" "lambda" {
@@ -90,8 +91,9 @@ data "aws_iam_policy_document" "kb_assume" {
 }
 
 resource "aws_iam_role" "kb" {
-  name               = "${var.name_prefix}-bedrock-kb-role"
-  assume_role_policy = data.aws_iam_policy_document.kb_assume.json
+  name                 = "${var.name_prefix}-bedrock-kb-role"
+  assume_role_policy   = data.aws_iam_policy_document.kb_assume.json
+  permissions_boundary = local.permissions_boundary_arn
 }
 
 data "aws_iam_policy_document" "kb" {
