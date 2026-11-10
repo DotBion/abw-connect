@@ -1,8 +1,9 @@
 name: Promote to production
 
 # Manual. Deploys a commit that ALREADY passed deploy-staging.yml, byte for byte, to the NEW
-# Terraform-managed production copy (prefix abw-connect-prod). It waits for approval from the
-# required reviewers of the `production` GitHub environment.
+# Terraform-managed production copy (prefix abw-connect-prod). If the `production` GitHub environment
+# has required reviewers it waits for their approval; without them (private repo on Pro/Team) it deploys at once,
+# so only people you trust should have write access.
 #
 # This is not the hand-built live app. It never reads or writes the live app's resources.
 #

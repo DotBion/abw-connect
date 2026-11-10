@@ -91,12 +91,19 @@ terraform apply \
   -var state_bucket_name=<state bucket> \
   -var 'protected_api_ids=["<live API id>"]' \
   -var 'protected_amplify_app_ids=["<live Amplify app id>"]' \
-  -var 'protected_kb_ids=["<live knowledge base id>"]'
+  -var 'protected_kb_ids=["<live knowledge base id>"]' \
+  -var github_owner_id=<owner id> -var github_repo_id=<repo id>
 terraform output          # the three role ARNs, for step 3
 ```
 
 The three `protected_*` variables are required on purpose: they become explicit Deny statements so the pipeline
 roles cannot touch the live app even by mistake. The existing GitHub OIDC provider is only read, not changed.
+
+`github_owner_id` and `github_repo_id` (see `bootstrap/github-oidc/example.tfvars`) are public GitHub ids. Repositories
+with immutable OIDC subjects send `sub` as `repo:<owner>@<owner id>/<name>@<repo id>:<suffix>` instead of
+`repo:<owner>/<name>:<suffix>`. With the ids set, each role trusts both forms as an exact list (no wildcards); with
+them empty, only the legacy form. Check yours with `gh api repos/<owner>/<repo>/actions/oidc/customization/sub`: if it
+shows `use_immutable_subject: true`, you need the ids, otherwise AWS answers `Not authorized to perform sts:AssumeRoleWithWebIdentity`.
 
 | Role | Who can assume it (OIDC `sub`) | Can do |
 | --- | --- | --- |
@@ -117,7 +124,7 @@ permissions are service-wide inside the account except for the live ids that are
 | Environment `staging` | deployment branches | `main` only; no reviewers needed |
 | Environment `staging` | secret `AWS_ROLE_ARN` | output `staging_deploy_role_arn` |
 | Environment `production` | deployment branches | `main` only |
-| Environment `production` | required reviewers | at least one person other than the person who dispatches |
+| Environment `production` | required reviewers | optional: needs a public repo or GitHub Enterprise (a private repo on Pro/Team cannot set it). Without it, anyone with write access can run Promote, so limit who has write access |
 | Environment `production` | secret `AWS_ROLE_ARN` | output `prod_deploy_role_arn` |
 | Repository variables | `TF_STATE_BUCKET` | the state bucket name |
 | Repository variables (optional) | `AWS_REGION` | defaults to `us-east-1` |

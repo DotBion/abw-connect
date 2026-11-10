@@ -8,6 +8,13 @@
 #   abw-gha-staging-deploy   environment staging  sub  repo:<repo>:environment:staging
 #   abw-gha-prod-deploy      environment production  sub  repo:<repo>:environment:production
 #
+# Two `sub` formats are trusted, as an exact list (StringEquals, no wildcards):
+#   legacy     repo:<owner>/<name>:<suffix>
+#   immutable  repo:<owner>@<owner id>/<name>@<repo id>:<suffix>
+# Repositories (and all new ones) with "immutable subject" turned on get the second form in their tokens.
+# The numeric ids are public (https://api.github.com/repos/<owner>/<name>) and are not secrets. They also make
+# the trust survive a repository being deleted and re-created under the same name.
+#
 # These role names deliberately do NOT start with either stack prefix, so a deploy role can
 # never edit itself. None of this touches the hand-built live app or its deploy role
 # (abw-connect-github-deploy); the existing OIDC provider is only read.
@@ -33,12 +40,20 @@ locals {
   region     = var.aws_region
   oidc_host  = "token.actions.githubusercontent.com"
 
+  repo_owner        = split("/", var.github_repo)[0]
+  repo_name         = split("/", var.github_repo)[1]
+  sub_prefix_legacy = "repo:${var.github_repo}"
+  # Empty when the ids are not given: then only the legacy format is trusted.
+  sub_prefix_immutable = (var.github_owner_id != "" && var.github_repo_id != "" ?
+  "repo:${local.repo_owner}@${var.github_owner_id}/${local.repo_name}@${var.github_repo_id}" : "")
+  sub_prefixes = compact([local.sub_prefix_legacy, local.sub_prefix_immutable])
+
   envs = {
     staging = {
       prefix      = var.staging_prefix
       role_name   = "abw-gha-staging-deploy"
       boundary    = "abw-gha-staging-boundary"
-      sub         = "repo:${var.github_repo}:environment:staging"
+      sub_suffix  = "environment:staging"
       state_key   = "abw-connect/staging/terraform.tfstate"
       description = "Deploys the staging stack (${var.staging_prefix}-*) from the staging GitHub environment."
     }
@@ -46,7 +61,7 @@ locals {
       prefix      = var.prod_prefix
       role_name   = "abw-gha-prod-deploy"
       boundary    = "abw-gha-prod-boundary"
-      sub         = "repo:${var.github_repo}:environment:production"
+      sub_suffix  = "environment:production"
       state_key   = "abw-connect/prod/terraform.tfstate"
       description = "Deploys the NEW production copy (${var.prod_prefix}-*) from the production GitHub environment (required reviewers)."
     }
@@ -93,8 +108,8 @@ locals {
 # ------------------------------------------------------------------ trust policies
 data "aws_iam_policy_document" "trust" {
   for_each = merge(
-    { for k, v in local.envs : k => v.sub },
-    { plan = "repo:${var.github_repo}:pull_request" },
+    { for k, v in local.envs : k => v.sub_suffix },
+    { plan = "pull_request" },
   )
 
   statement {
@@ -114,7 +129,7 @@ data "aws_iam_policy_document" "trust" {
     condition {
       test     = "StringEquals"
       variable = "${local.oidc_host}:sub"
-      values   = [each.value]
+      values   = [for p in local.sub_prefixes : "${p}:${each.value}"]
     }
   }
 }
