@@ -39,8 +39,11 @@ jobs:
     name: Checks
     needs: only-main
     uses: ./.github/workflows/ci-checks.yml
+    # ci-checks.yml contains the PR-only plan job, which asks for id-token: write. GitHub checks
+    # nested permissions at startup even for skipped jobs, so the caller must allow it.
     permissions:
       contents: read
+      id-token: write
 
   deploy:
     name: Staging
