@@ -472,6 +472,47 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 
 **Not claimed:** production-valid under Nova variation. Re-run after any later commit.
 
+## Infrastructure — protection follow-up (PR #5 + `fix/followup-protection-perms`)
+
+Infra/pipeline work, not an answer-quality failure. Account ids, role ARNs and the state bucket name are intentionally left out of this journal.
+
+### What PR #5 did (merged `e6fd334`, Nov 12 2026 11:46 PM ET)
+
+- DynamoDB deletion protection and `prevent_destroy` on the 4 tables; S3 KB bucket versioning; Bedrock data source `RETAIN`; `kb_force_destroy = false` in staging.
+- `scripts/package_lambda.sh` works when the app sits in a subfolder (needed for `community-compass/abw-connect/`), with `tests/unit/test_package_tree.py`.
+- **Verified:** Deploy staging on `e6fd334` succeeded; tables, bucket versioning and the KB keep-data setting read back as protected (read-only checks).
+- **Pending:** prod has not been promoted since, so prod is still unprotected until Promote production runs.
+
+### Issues found while reviewing it
+
+1. **Bootstrap edit started from the wrong `main.tf`.** The repo's `infra/bootstrap/github-oidc/main.tf` lacked the permissions fix already applied in AWS (`apigateway:TagResource/UntagResource` on both deploy roles, tag-only `amplify:TagResource`). Any bootstrap apply from the repo copy would strip them and break prod promotes again. Nothing was applied.
+2. **Wrong repo in the drafted trust.** The drafted trust named the personal fork (`DotBion/community-compass`) instead of the team repo `Afro-Adventurer-LLC/community-compass`; the team repo's workflows would have received no AWS access.
+3. **Point-in-time recovery is off on every table.** Deliberately left off for cost: deletion protection + `prevent_destroy` + S3 versioning are the kept safeguards. Revisit if staging/prod data becomes business-critical.
+4. **`ci-checks.yml` typo** `|| truetail -n 80 …` ran a non-existent command whenever the plan grep matched nothing, failing the summary step.
+5. `infra/bedrock_kb.tf` had lost its trailing newline.
+
+### Fixes in this PR
+
+- `infra/bootstrap/github-oidc/main.tf` now equals the permfix version applied in AWS.
+- New variable `additional_github_repos` (list of `{repo, owner_id, repo_id}`, default `[]`, validated): adds immutable-subject trust (`repo:<owner>@<owner_id>/<name>@<repo_id>:<suffix>`) to the plan, staging and prod roles. Legacy name-only subjects are not added for extra repos.
+- `ci-checks.yml`: `grep … || true`, then a separate `tail -n 80`.
+- Trailing newline restored in `bedrock_kb.tf`.
+- Not changed: the prod role description still says "(required reviewers)" — editing it is an in-place role update, so it is left for the next intentional bootstrap apply to keep the repo == AWS ("No changes") today.
+
+### Verification (read-only; nothing applied)
+
+- Bootstrap state: local copy and the bucket copy `bootstrap/github-oidc/terraform.tfstate` are byte-identical (serial 19). Plans ran on a scratch copy with `-lock=false`; the copy's md5 was unchanged afterwards and copies were deleted.
+- `terraform plan` (bootstrap, default `additional_github_repos = []`): **No changes.** Repo now matches AWS.
+- `terraform plan` with `Afro-Adventurer-LLC/community-compass` (owner id 289180184, repo id 1441080324): **0 to add, 3 to change, 0 to destroy** — `aws_iam_role.plan`, `aws_iam_role.deploy["staging"]`, `aws_iam_role.deploy["prod"]`, each only one added trust subject (`:pull_request`, `:environment:staging`, `:environment:production`). No permission policy changes.
+- `pytest -q`: 213 passed (mock). `actionlint` 1.7.12: clean. `terraform fmt -check -recursive infra`: clean.
+- **Pending:** the team-repo trust is not applied; it needs a deliberate bootstrap apply with the team repo in `additional_github_repos` (from this `main.tf`, never an older copy). Prod promote still pending.
+
+### Lessons
+
+- Before any bootstrap apply, run a plan with the default variables and require **No changes**; any removal of a permission means the wrong `main.tf`.
+- Check the GitHub owner/name and numeric ids of the repo being trusted against the repo that will actually run the workflows (not a fork).
+- Keep the bootstrap code in Git in lockstep with what is applied in AWS; out-of-band fixes must land in a PR the same day.
+
 ## Regression map
 
 | Concern | Tests / evals |
