@@ -522,6 +522,53 @@ Infra/pipeline work, not an answer-quality failure. Account ids, role ARNs and t
 - Check the GitHub owner/name and numeric ids of the repo being trusted against the repo that will actually run the workflows (not a fork).
 - Keep the bootstrap code in Git in lockstep with what is applied in AWS; out-of-band fixes must land in a PR the same day.
 
+## Staging frontend → Builder Compass (`feat/builder-compass-staging`)
+
+Hosting change, not an answer-quality failure. No hostnames, API ids or account ids are recorded here.
+
+### Why
+
+The team wants one shared site to build on (feedback, unanswered questions, advisor view) instead of separate mockups. Decision (Nov 13 2026): **replace the staging frontend with Builder Compass** (the session planner from the team repo with the ABW chat built in). Prod and the hand-built live app stay on their current frontends.
+
+### How staging's frontend was deployed before this change
+
+- `infra/amplify.tf`: a repository-less Amplify app (`<prefix>-frontend`, branch `main`) with two SPA rules copied from live (`/<*>` 404-200 and an extensionless-path 200 rewrite, both to `/index.html`).
+- `deploy-env.yml`: after `terraform apply`, it read `api_endpoint`/`amplify_app_id`/`frontend_url`, built `frontend/` with `NEXT_PUBLIC_API_URL=<api_endpoint>`, zipped `frontend/out` and uploaded it with `infra/scripts/deploy_frontend.sh` (create-deployment → PUT zip → start-deployment → poll). The same steps run for prod on promote.
+
+### Issues found while planning it
+
+1. **The SPA rules would break Builder Compass.** The 200 rewrite sends every extensionless path to `/index.html`, so `/ask`, `/advisor`, `/session/<id>` would all render the home page. A multi-page static export needs different rules — and the Amplify app resource is shared by staging and prod, so the rules must be per environment.
+2. **The POC hardcoded the staging API URL** in `next.config.mjs` (dev proxy), `.env.production` and as a fallback in `services/abwApi.ts`.
+3. **Amplify clean URLs:** a `name.html` export is not served at `/name`; a folder `name/index.html` is (and `/name` redirects to `/name/`). A catch-all `/<*>` 404 rule is reported to stop that automatic redirect, so none is added.
+4. `/report → /notes` was a Next redirect, which a static export cannot run.
+
+### Changes
+
+- `builder-compass/`: the team's Builder Compass plus the ABW chat (`app/ask`, `app/advisor`, `components/abw/*`, `lib/abw/*`, `services/abwApi.ts`, sidebar entries, "Ask ABW about this session", "Ask ABW instead" on the plan page).
+  - `next.config.mjs`: static export with `trailingSlash: true` (every page is `<route>/index.html`); dev-only `/report` redirect and an `/abw-api/*` proxy to `ABW_API_PROXY_TARGET` (unset = no proxy).
+  - `services/abwApi.ts`: API base only from `NEXT_PUBLIC_ABW_API_BASE`; no URL in code. `scripts/check-build-env.mjs` makes `npm run build` fail without an absolute URL.
+  - `.env.development` (`/abw-api`, no hostname), `.env.example`; the POC `.env.production` is not committed.
+  - `npm test`: the frontend's `presentAnswer`/`generatorMode` tests ported to `lib/abw/` (21 tests); `**/*.test.ts` excluded from `tsc` like `frontend/`.
+- Terraform: new `frontend_app` variable (`frontend` default | `builder-compass`, validated) and output. `amplify.tf` picks the rewrite rules from `local.amplify_custom_rules[var.frontend_app]` with a `dynamic "custom_rule"`; the `frontend` set is the old two rules, byte-for-byte and in order, so prod plans no Amplify change. The `builder-compass` set has only `/report` and `/report/` → `/notes/` (301). `staging.tfvars`: `frontend_app = "builder-compass"`; `prod.tfvars`: `frontend_app = "frontend"` (explicit).
+- `deploy-env.yml`: reads `frontend_app` from the Terraform output, builds that folder (both `NEXT_PUBLIC_API_URL` and `NEXT_PUBLIC_ABW_API_BASE` are set to the environment's API), checks `out/ask/index.html` and `out/advisor/index.html` for Builder Compass, zips to the workspace root as before. Smoke test also fetches `/ask/ /advisor/ /catalog/ /notes/` (following redirects) for Builder Compass.
+- `smoke_test.sh`: optional page paths after the SHA (step 5/5); no paths = old behavior.
+- `ci-checks.yml`: new job "Builder Compass tests and static build" (npm ci, test, typecheck, lint, build, every page exported incl. >1000 session pages, no `execute-api.`/`amplifyapp.com` hostname committed). `deploy-staging.yml` also triggers on `builder-compass/**`.
+- No IAM change: the staging deploy role already has `amplify:*` on the stack's apps (rules change through `UpdateApp`). No PITR, no change to deletion protection or `prevent_destroy`.
+
+### Verification (local; nothing deployed, nothing applied)
+
+- `builder-compass`: `npm ci`; `npm test` 21/21 (Node 22); `tsc` clean; `next lint` clean; `npm run build` exports 2,354 pages (2,343 session pages) to `out/` with `ask/index.html`, `advisor/index.html`; build without the env var fails with the intended message. Export ≈145 MB, zip ≈31 MB.
+- Local serve of the export (API base pointed at a local proxy to staging): `/ask` → 301 `/ask/`, `/ask/ /advisor/ /catalog/ /session/ACT001/` 200; `/ask/?q=What does the ABW grant cover?` rendered an LLM answer (pass, flight, hotel) in the Builder Compass shell.
+- Terraform 1.17.1 `fmt -check -recursive` and `validate`: clean. The rule map evaluated in isolation: `frontend` = the two old rules exactly; `builder-compass` = the two 301s.
+- `pytest -q` 220 passed; mock evals 25/25; `frontend/` tests 21/21, lint, static build OK. `actionlint` 1.7.12 and `shellcheck infra/scripts/*.sh`: clean.
+- **Pending (after merge):** the Deploy staging run (plan should show only the Amplify app's rules and the Lambda code hash changing), then open `/ask/`, `/advisor/`, `/report` (→ `/notes/`) and `/ask` (→ `/ask/`) on staging.
+
+### Risks / follow-ups
+
+- Staging is shared with the team repo's pipeline. Until the team repo has the same change, a team-repo merge redeploys the old frontend and SPA rules to staging (and the next private merge flips it back).
+- Unknown paths on staging now get Amplify's default 404 instead of the home page.
+- Prod is unchanged until someone sets `frontend_app = "builder-compass"` in `prod.tfvars` and promotes.
+
 ## Regression map
 
 | Concern | Tests / evals |
@@ -571,6 +618,7 @@ Infra/pipeline work, not an answer-quality failure. Account ids, role ARNs and t
 | LLM default | `frontend/lib/generatorMode.ts`, `frontend/lib/generatorMode.test.ts` |
 | AWS knobs (no secrets) | `docs/AWS_DEPLOY.md` |
 | Account id / `s3://` doc ids in API responses (F20) | `tests/unit/test_public_doc_refs.py`; frontend `conflictDocIds` bucket-relative key |
+| Staging hosts Builder Compass; prod keeps `frontend/` (per-env `frontend_app`) | CI job "Builder Compass tests and static build"; `builder-compass/lib/abw/*.test.ts`; `infra/amplify.tf` `local.amplify_custom_rules` (`frontend` set must stay identical) |
 | Sidecar size | `tests/unit/test_kb_sidecars.py`, `scripts/slim_kb_metadata.py` |
 
 Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live: repeated API trials on the deployed commit, not a single screenshot.
