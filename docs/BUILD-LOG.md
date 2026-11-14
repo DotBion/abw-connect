@@ -472,6 +472,15 @@ Deploy: Lambda 2026-11-06 01:09:58 EST, codeSha256 `8Hpf+OjglYVaNQt5W28+YwNzLtvo
 
 **Not claimed:** production-valid under Nova variation. Re-run after any later commit.
 
+
+### F20 — Account id in chat API document ids
+
+- **Observed:** Every `/api/chat` response included `claims[].citation.doc_id`, `claims[].citations[].doc_id` and `passages[].id` values that were full `s3://` URIs of the Knowledge Base bucket. The bucket name includes the 12-digit AWS account id, so anyone who could call the API could read that number from the raw JSON. The same fields were persisted on conversation turns and returned by `GET /api/chat/{id}`. `source_url` also fell back to the S3 URI when metadata had no HTTP URL.
+- **Root cause:** `BedrockRetriever` copied Bedrock `location.s3Location.uri` (and metadata fallbacks) straight into `Passage.doc_id` and `Passage.id`. Citations, notes, dropped rows, and passage traces reused those values unchanged.
+- **Change:** `public_doc_ref()` is the single mapping: `s3://<bucket>/kb/official/2026/abw-terms.md#4` becomes `kb/official/2026/abw-terms.md#4`. It is applied when Bedrock results become `Passage` objects, so verifier, evidence union, and dedupe all see the new ids. `canonical_doc_id` already maps that public form onto local ids, so lookups keep working. S3 URIs are never used as `source_url`. `scrub_s3_uris()` is a safety net on `ask()` output and on `GET /api/chat/{id}` so older stored turns do not leak the bucket name; an S3 value in `source_url` is dropped rather than turned into a non-URL key.
+- **Verification:** Mock — `tests/unit/test_public_doc_refs.py` (mapping, Bedrock retrieve, a full `/api/chat` response walk including `dropped[]` / `notes[]` / traces, stored-turn replay, advisor list walk). Existing `pytest` suite and frontend tests. Frontend `CitationChip` and `presentAnswer` display title, section, and `source_url` and treat `doc_id` as an opaque string; they do not depend on the `s3://` form (`conflictDocIds` coverage of the `kb/` key).
+- **Status:** Mock-resolved. Pending live: after deploy, a staging `/api/chat` response must contain no `s3://` and no 12-digit account id.
+
 ## Infrastructure — protection follow-up (PR #5 + `fix/followup-protection-perms`)
 
 Infra/pipeline work, not an answer-quality failure. Account ids, role ARNs and the state bucket name are intentionally left out of this journal.
@@ -561,6 +570,7 @@ Infra/pipeline work, not an answer-quality failure. Account ids, role ARNs and t
 | Multi-turn / history not evidence | `evals/chat_cases.json`, `tests/test_evals.py` |
 | LLM default | `frontend/lib/generatorMode.ts`, `frontend/lib/generatorMode.test.ts` |
 | AWS knobs (no secrets) | `docs/AWS_DEPLOY.md` |
+| Account id / `s3://` doc ids in API responses (F20) | `tests/unit/test_public_doc_refs.py`; frontend `conflictDocIds` bucket-relative key |
 | Sidecar size | `tests/unit/test_kb_sidecars.py`, `scripts/slim_kb_metadata.py` |
 
 Run: `pytest -q` and `PYTHONPATH=backend python -m evals.run_evals` (mock). Live: repeated API trials on the deployed commit, not a single screenshot.
