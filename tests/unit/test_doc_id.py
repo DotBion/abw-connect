@@ -4,7 +4,7 @@ from app.services.index import canonical_doc_id
 def test_canonical_doc_id_maps_bedrock_s3_uri():
     assert (
         canonical_doc_id(
-            "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#4"
+            "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#4"
         )
         == "official/2026/abw-terms"
     )

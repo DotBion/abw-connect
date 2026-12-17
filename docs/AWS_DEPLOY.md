@@ -2,7 +2,7 @@
 
 Local mock mode is the default. This document records the **safe, reproducible** Amplify + Lambda + API Gateway + DynamoDB + Bedrock path used for the deployed MVP. It does not contain credentials, account ids, knowledge-base ids, or Amplify app ids.
 
-Live vs mock failure history: [BUILD-LOG.md](./BUILD-LOG.md). Do not treat a mock-green suite as production-valid under model variation.
+Do not treat a mock-green suite as production-valid under model variation.
 
 Do not set access keys in Lambda environment variables. Use the function execution role.
 

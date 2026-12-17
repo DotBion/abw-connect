@@ -22,7 +22,7 @@
         "text": "The ABW Grant covers a full conference pass.",
         "quote": "Participants of the Program will receive the following benefits (\"Program Benefits\"): - A full conference pass to the Event you applied for",
         "citation": {
-          "doc_id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md",
+          "doc_id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md",
           "title": "All Builders Welcome Grant Terms and Conditions",
           "section": "Terms and conditions",
           "source_url": "https://aws.amazon.com/events/reinvent/experiences/all-builders-welcome/all-builders-welcome-terms/",
@@ -37,7 +37,7 @@
         },
         "citations": [
           {
-            "doc_id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md",
+            "doc_id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md",
             "title": "All Builders Welcome Grant Terms and Conditions",
             "section": "Terms and conditions",
             "source_url": "https://aws.amazon.com/events/reinvent/experiences/all-builders-welcome/all-builders-welcome-terms/",
@@ -96,7 +96,7 @@
     ],
     "passages": [
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-grant.md#1",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-grant.md#1",
         "title": "All Builders Welcome Grant (re:Invent 2026)",
         "section": "All Builders Welcome Grant",
         "source_type": "official",
@@ -106,7 +106,7 @@
         "primary": true
       },
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#4",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#4",
         "title": "All Builders Welcome Grant Terms and Conditions",
         "section": "Terms and conditions",
         "source_type": "official",
@@ -116,7 +116,7 @@
         "primary": true
       },
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#6",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#6",
         "title": "All Builders Welcome Grant Terms and Conditions",
         "section": "Terms and conditions",
         "source_type": "official",
@@ -126,7 +126,7 @@
         "primary": true
       },
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#7",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#7",
         "title": "All Builders Welcome Grant Terms and Conditions",
         "section": "Terms and conditions",
         "source_type": "official",
@@ -136,7 +136,7 @@
         "primary": false
       },
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#8",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#8",
         "title": "All Builders Welcome Grant Terms and Conditions",
         "section": "Terms and conditions",
         "source_type": "official",
@@ -146,7 +146,7 @@
         "primary": false
       },
       {
-        "id": "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md#9",
+        "id": "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md#9",
         "title": "All Builders Welcome Grant Terms and Conditions",
         "section": "Terms and conditions",
         "source_type": "official",
