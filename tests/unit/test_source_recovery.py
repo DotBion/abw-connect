@@ -214,7 +214,7 @@ def test_bind_claim_source_recovers_url_and_doc_id():
         "https://aws.amazon.com/events/reinvent/experiences/all-builders-welcome/"
         "all-builders-welcome-terms/"
     )
-    chunk["doc_id"] = "s3://abw-connect-kb-897427573840/kb/official/2026/abw-terms.md"
+    chunk["doc_id"] = "s3://abw-connect-kb-123456789012/kb/official/2026/abw-terms.md"
     url_cl = bind_claim_source(
         {"text": "The grant covers a conference pass.", "source": chunk["source_url"], "quote": ""},
         [chunk],
