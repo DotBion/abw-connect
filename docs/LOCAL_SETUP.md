@@ -42,7 +42,7 @@ pytest -q
 PYTHONPATH=backend python -m evals.run_evals
 ```
 
-Both must pass without AWS credentials. The tree must not mention the previous prototype's institution or its academic-policy corpus.
+Both must pass without AWS credentials. Expected: 220 tests passed and 25/25 evals passed. See [tests/README.md](../tests/README.md) for how the suite is organized.
 
 
 ## Optional: real AWS
